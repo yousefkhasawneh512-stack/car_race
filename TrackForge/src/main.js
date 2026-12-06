@@ -1,0 +1,515 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { PIECES, layoutTrack, buildPiece, buildStand, buildConnector, buildPostBars, postsGeometry, triStats, fitsBed, splitForBed, pieceParams, len, sub } from './geometry.js';
+import { parseDescription, completeTrack } from './parser.js';
+import { simulate, autoStartHeight, calibrateRoll } from './physics.js';
+import { DEFAULT_SETTINGS, SETTING_GROUPS } from './settings.js';
+import { toPrintSTL, makeZip, download } from './export.js';
+
+const $ = (id) => document.getElementById(id);
+const STORE = 'trackforge.v1';
+const EXAMPLES = [
+  'start from a 60 cm tower, then a loop, a banked right turn, a 10 cm jump and the finish',
+  'two loops, a hairpin, three bumps and a big jump',
+  'a long straight, an s-curve, a spiral down 2 turns, then a tight left turn',
+  'a 30 cm tall loop, a ramp down 10 cm, a banked left turn 180 degrees, a jump',
+];
+
+// ---------------- state ----------------
+const saved = JSON.parse(localStorage.getItem(STORE) || 'null');
+const state = {
+  text: saved?.text ?? EXAMPLES[0],
+  pieces: saved?.pieces ?? [],
+  settings: { ...DEFAULT_SETTINGS, ...(saved?.settings || {}) },
+  selected: -1,
+};
+let layout = null, resolved = [], autoH = null, lastSim = null;
+const save = () => localStorage.setItem(STORE, JSON.stringify({ text: state.text, pieces: state.pieces, settings: state.settings }));
+
+// ---------------- 3D scene ----------------
+const wrap = $('canvasWrap');
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+wrap.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x20232a);
+scene.fog = new THREE.Fog(0x20232a, 4000, 12000);
+const camera = new THREE.PerspectiveCamera(45, 1, 5, 30000);
+camera.position.set(900, 900, 1200);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x3a3127, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+sun.position.set(800, 1600, 600);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+scene.add(sun, sun.target);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000), new THREE.MeshStandardMaterial({ color: 0x8a6a4a, roughness: 0.9 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; ground.position.y = -0.5;
+scene.add(ground);
+const grid = new THREE.GridHelper(20000, 200, 0x6e5640, 0x7a5f45); grid.position.y = 0.2; scene.add(grid);
+
+const trackGroup = new THREE.Group(); scene.add(trackGroup);
+const standGroup = new THREE.Group(); scene.add(standGroup);
+const MAT = new THREE.MeshStandardMaterial({ color: 0xff6a10, roughness: 0.42, metalness: 0.02 });
+const MAT_SEL = new THREE.MeshStandardMaterial({ color: 0xffb23f, roughness: 0.4, emissive: 0x552200 });
+const MAT_BAD = new THREE.MeshStandardMaterial({ color: 0xff3b3b, roughness: 0.42 });
+const MAT_STAND = new THREE.MeshStandardMaterial({ color: 0xbfc5cf, roughness: 0.6 });
+
+function geo(tris) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(tris, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+// a plain generic 1:64 toy car (about 70 mm long)
+const car = (() => {
+  const g = new THREE.Group();
+  const paint = new THREE.MeshStandardMaterial({ color: 0x1e6bff, roughness: 0.3, metalness: 0.4 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.6 });
+  const glass = new THREE.MeshStandardMaterial({ color: 0x9fd4ff, roughness: 0.1, metalness: 0.3 });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(68, 9, 28), paint); body.position.y = 9; g.add(body);
+  const nose = new THREE.Mesh(new THREE.BoxGeometry(18, 5, 26), paint); nose.position.set(30, 6.5, 0); g.add(nose);
+  const cab = new THREE.Mesh(new THREE.BoxGeometry(30, 9, 24), glass); cab.position.set(-4, 17, 0); g.add(cab);
+  const wing = new THREE.Mesh(new THREE.BoxGeometry(6, 2, 28), dark); wing.position.set(-32, 18, 0); g.add(wing);
+  for (const [x, z] of [[22, 13], [22, -13], [-22, 13], [-22, -13]]) {
+    const w = new THREE.Mesh(new THREE.CylinderGeometry(5.5, 5.5, 5, 18), dark);
+    w.rotation.x = Math.PI / 2; w.position.set(x, 5.5, z); g.add(w);
+  }
+  g.traverse((o) => (o.castShadow = true));
+  g.visible = false;
+  scene.add(g);
+  return g;
+})();
+const failMark = new THREE.Mesh(new THREE.SphereGeometry(14, 20, 14), new THREE.MeshBasicMaterial({ color: 0xff3030, transparent: true, opacity: 0.8 }));
+failMark.visible = false; scene.add(failMark);
+
+function resize() {
+  const r = wrap.getBoundingClientRect();
+  renderer.setSize(r.width, r.height, false);
+  camera.aspect = r.width / Math.max(1, r.height);
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(wrap);
+
+// ---------------- building ----------------
+function resolvePieces() {
+  autoH = autoStartHeight(state.pieces, state.settings, layoutTrack);
+  return state.pieces.map((p) => (p.type === 'start' && (p.params?.auto ?? true) && autoH ? { ...p, params: { ...p.params, height: autoH } } : p));
+}
+
+function rebuild(fit = false) {
+  save();
+  stopRun();
+  trackGroup.clear(); standGroup.clear();
+  failMark.visible = false;
+  $('result').className = 'result';
+  if (!state.pieces.length) { layout = null; renderList(); renderStats(); return; }
+  resolved = resolvePieces();
+  layout = layoutTrack(resolved, state.settings);
+  for (const pl of layout.placed) {
+    const m = new THREE.Mesh(geo(pl.tris), pl.index === state.selected ? MAT_SEL : MAT);
+    const F = pl.frame; m.matrixAutoUpdate = false;
+    m.matrix.makeBasis(new THREE.Vector3(...F.t), new THREE.Vector3(...F.u), new THREE.Vector3(...F.s)).setPosition(...F.o);
+    m.castShadow = m.receiveShadow = true;
+    m.userData.index = pl.index;
+    pl.stats = triStats(pl.tris);
+    pl.fit = fitsBed(pl.stats, state.settings, pl.type);
+    trackGroup.add(m);
+    if (pl.posts.length) {
+      const pm = new THREE.Mesh(geo(postsGeometry(pl.posts)), MAT_STAND);
+      pm.matrixAutoUpdate = false; pm.matrix.copy(m.matrix); pm.castShadow = true;
+      standGroup.add(pm);
+    }
+  }
+  const standGeos = new Map();
+  for (const st of layout.stands) {
+    if (!standGeos.has(st.h)) standGeos.set(st.h, geo(buildStand(st.h, state.settings)));
+    const m = new THREE.Mesh(standGeos.get(st.h), MAT_STAND);
+    m.position.set(...st.p); m.rotation.y = st.yaw; m.castShadow = true;
+    standGroup.add(m);
+  }
+  standGroup.visible = $('showStands').checked;
+  lastSim = simulate(layout.placed, state.settings, state.settings.launchSpeed);
+  renderList(); renderStats();
+  if (fit) fitView();
+}
+
+function fitView() {
+  const box = new THREE.Box3().setFromObject(trackGroup);
+  if (box.isEmpty()) return;
+  const c = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3()).length();
+  controls.target.copy(c);
+  camera.position.copy(c).add(new THREE.Vector3(0.55, 0.6, 0.75).normalize().multiplyScalar(size * 1.05 + 300));
+  sun.position.copy(c).add(new THREE.Vector3(800, 1800, 600)); sun.target.position.copy(c);
+  const sc = sun.shadow.camera; const half = size * 0.7 + 300;
+  sc.left = sc.bottom = -half; sc.right = sc.top = half; sc.far = 6000; sc.updateProjectionMatrix();
+}
+
+// ---------------- piece list ----------------
+const partLabel = (pc) => pc.part ? ` <span class="muted">(${pc.part === 'kick' ? 'kicker' : 'landing'})</span>` : (pc.range ?` <span class="muted">(part ${Math.round(pc.range[0] * 100)}–${Math.round(pc.range[1] * 100)} %)</span>` : '');
+const fmt = (v) => (Math.abs(v) >= 100 ? Math.round(v) : +v.toFixed(1));
+function summary(type, P) {
+  switch (type) {
+    case 'start': return `${fmt(P.height)} mm high${P.auto ? ' (auto)' : ''}`;
+    case 'straight': case 'finish': return `${fmt(P.length)} mm`;
+    case 'curve': return `${P.dir} ${fmt(P.angle)}°, r ${fmt(P.radius)}${P.bank ? `, banked ${P.bank}°` : ''}`;
+    case 'ramp': return `${P.rise > 0 ? 'up' : 'down'} ${fmt(Math.abs(P.rise))} mm`;
+    case 'hump': return `${fmt(P.height)} mm`;
+    case 'loop': return `${fmt(P.radius * 2)} mm tall`;
+    case 'spiral': return `${P.turns} turn ${P.dir}, ${P.rise > 0 ? 'up' : 'down'} ${fmt(Math.abs(P.rise))}`;
+    case 'jump': return `${fmt(P.gap)} mm gap`;
+    case 'kicker': return `${fmt(P.angle)}° lip, lands ${fmt(P.gap)} mm on`;
+    default: return '';
+  }
+}
+
+function renderList() {
+  const ol = $('pieces');
+  ol.innerHTML = '';
+  $('pieceCount').textContent = state.pieces.length ? `(${state.pieces.length})` : '';
+  state.pieces.forEach((pc, i) => {
+    const def = PIECES[pc.type];
+    const P = pieceParams(resolved[i] || pc);
+    const pl = layout?.placed[i];
+    const li = document.createElement('li');
+    if (i === state.selected) li.className = 'sel';
+    if (pl && !pl.fit.ok) li.classList.add('bad');
+    li.innerHTML = `<div class="ph"><span class="ic">${def.icon}</span><span class="nm">${i + 1}. ${def.label}${partLabel(pc)}<span class="sz">${summary(pc.type, P)}</span></span>
+      <button data-a="up" title="Move up">▲</button><button data-a="down" title="Move down">▼</button>
+      <button data-a="stl" title="Download this piece as STL">⬇</button><button data-a="del" title="Remove">✕</button></div>`;
+    li.querySelector('.ph').onclick = (e) => {
+      const a = e.target.dataset?.a;
+      if (a === 'up' && i > 0) { [state.pieces[i - 1], state.pieces[i]] = [state.pieces[i], state.pieces[i - 1]]; state.selected = i - 1; }
+      else if (a === 'down' && i < state.pieces.length - 1) { [state.pieces[i + 1], state.pieces[i]] = [state.pieces[i], state.pieces[i + 1]]; state.selected = i + 1; }
+      else if (a === 'del') { state.pieces.splice(i, 1); state.selected = -1; }
+      else if (a === 'stl') { if (pl) download(new Blob([toPrintSTL(pl.tris)]), fileName(i, pc.type)); return; }
+      else state.selected = state.selected === i ? -1 : i;
+      rebuild();
+    };
+    if (i === state.selected) {
+      const box = document.createElement('div'); box.className = 'pp';
+      for (const spec of def.params) {
+        const lab = document.createElement('label'); lab.textContent = spec.label + (spec.unit ? ` (${spec.unit})` : '');
+        let inp;
+        if (spec.kind === 'bool') { inp = document.createElement('input'); inp.type = 'checkbox'; inp.checked = !!P[spec.key]; }
+        else if (spec.kind === 'dir') { inp = document.createElement('select'); inp.innerHTML = '<option>left</option><option>right</option>'; inp.value = P[spec.key]; }
+        else {
+          inp = document.createElement('input'); inp.type = 'number'; inp.value = fmt(P[spec.key]);
+          inp.min = spec.min; inp.max = spec.max; inp.step = spec.step || 1;
+          if (pc.type === 'start' && spec.key === 'height' && P.auto) inp.disabled = true;
+        }
+        inp.onchange = () => {
+          let v = spec.kind === 'bool' ? inp.checked : spec.kind === 'dir' ? inp.value : Math.min(spec.max, Math.max(spec.min, parseFloat(inp.value) || spec.def));
+          pc.params = { ...pieceParams(resolved[i] || pc), ...pc.params, [spec.key]: v };
+          rebuild();
+        };
+        box.append(lab, inp);
+      }
+      li.appendChild(box);
+    }
+    if (pl && !pl.fit.ok) {
+      const w = document.createElement('div'); w.className = 'warn';
+      w.textContent = `Too big for your printer: ${pl.fit.size.map((v) => Math.round(v)).join(' × ')} mm. Try “Split to fit my printer” or make it smaller.`;
+      li.appendChild(w);
+    }
+    ol.appendChild(li);
+  });
+  for (const m of trackGroup.children) m.material = m.userData.index === state.selected ? MAT_SEL : MAT;
+}
+
+function renderStats() {
+  if (!layout) { $('stats').innerHTML = 'Describe a track and press <b>Build track</b>.'; return; }
+  let length = 0, vol = 0;
+  for (const pl of layout.placed) {
+    for (let i = 1; i < pl.drive.length; i++) length += len(sub(pl.drive[i].p, pl.drive[i - 1].p));
+    vol += pl.stats.vol;
+  }
+  for (const st of layout.stands) vol += triStats(buildStand(st.h, state.settings)).vol;
+  const grams = (vol / 1000) * state.settings.plaDensity;
+  const sim = lastSim;
+  $('stats').innerHTML = `Length <b>${(length / 1000).toFixed(2)} m</b> · Pieces <b>${layout.placed.length}</b> · Stands <b>${layout.stands.length}</b> · Plastic ≤ <b>${Math.round(grams)} g</b> (solid)` +
+    (autoH ? ` · Start height <b>${autoH} mm</b>` : '') +
+    ` · Prediction: <b style="color:${sim.ok ? 'var(--good)' : 'var(--bad)'}">${sim.ok ? 'car makes it' : 'car fails'}</b>`;
+}
+
+// ---------------- test run ----------------
+let run = null;
+function stopRun() { run = null; car.visible = false; }
+function startRun() {
+  if (!layout) return;
+  const sim = simulate(layout.placed, state.settings, state.settings.launchSpeed);
+  lastSim = sim; renderStats();
+  failMark.visible = false;
+  run = { sim, t0: performance.now(), slow: parseFloat($('slow').value) };
+  car.visible = true;
+  const r = $('result');
+  if (sim.ok) {
+    r.className = 'result ok';
+    r.textContent = `✔ The car makes it to the finish in ${sim.time.toFixed(2)} s, arriving at ${sim.speed.toFixed(2)} m/s (like ${Math.round(sim.speed * 64 * 3.6)} km/h for a full-size car).`;
+  } else {
+    r.className = 'result bad';
+    r.textContent = `✖ Piece ${sim.piece + 1} (${PIECES[state.pieces[sim.piece].type].label}): ${sim.why}`;
+  }
+}
+const tmpM = new THREE.Matrix4(), vT = new THREE.Vector3(), vU = new THREE.Vector3(), vS = new THREE.Vector3();
+function animateRun(now) {
+  if (!run) return;
+  const { sim } = run, F = sim.frames;
+  const t = ((now - run.t0) / 1000) * run.slow;
+  let i = 0;
+  while (i < F.length - 2 && F[i + 1].time < t) i++;
+  const a = F[i], b = F[Math.min(i + 1, F.length - 1)];
+  const k = b.time > a.time ? Math.min(1, Math.max(0, (t - a.time) / (b.time - a.time))) : 1;
+  car.position.set(a.p[0] + (b.p[0] - a.p[0]) * k, a.p[1] + (b.p[1] - a.p[1]) * k, a.p[2] + (b.p[2] - a.p[2]) * k);
+  vT.set(...a.t).lerp(new THREE.Vector3(...b.t), k).normalize();
+  vU.set(...a.u).lerp(new THREE.Vector3(...b.u), k);
+  vS.crossVectors(vT, vU).normalize(); vU.crossVectors(vS, vT).normalize();
+  tmpM.makeBasis(vT, vU, vS); car.quaternion.setFromRotationMatrix(tmpM);
+  if ($('follow').checked) {
+    controls.target.lerp(car.position, 0.15);
+  }
+  if (t > sim.time + 0.05) {
+    if (!sim.ok) { failMark.position.set(...sim.at); failMark.visible = true; state.selected = sim.piece; renderList(); }
+    if (t > sim.time + 1.5) run = null;
+  }
+}
+
+// ---------------- export ----------------
+const fileName = (i, type) => `${String(i + 1).padStart(2, '0')}_${PIECES[type].label.toLowerCase().replace(/\s+/g, '_')}${state.pieces[i]?.part ? '_' + state.pieces[i].part : state.pieces[i]?.range ? '_part' : ''}.stl`;
+function exportZip() {
+  if (!layout) return;
+  // pieces too big for the printer are cut into parts that clip together, each its own file
+  if (layout.placed.some((pl) => !pl.fit.ok)) $('splitBed').click();
+  const S = state.settings, files = [], lines = [];
+  lines.push('TrackForge print pack', '=====================', '');
+  lines.push(`Track: ${state.text}`, '');
+  lines.push('Print settings that usually work: PLA, 0.2 mm layers (0.16 mm for a smoother driving surface), 15 % infill.');
+  lines.push('Print the pieces lying flat (they already sit on the bed). Loops and spirals print standing up and need slicer supports.');
+  lines.push('', 'Pieces in driving order:');
+  layout.placed.forEach((pl, i) => {
+    const name = fileName(i, pl.type);
+    files.push({ name, data: toPrintSTL(pl.tris) });
+    const P = pieceParams(resolved[i]);
+    lines.push(`  ${name}  —  ${summary(pl.type, P)}  —  ${pl.fit.size.map((v) => Math.round(v)).join(' x ')} mm${pl.fit.ok ? '' : '  (!) larger than your bed'}`);
+  });
+  layout.placed.forEach((pl, i) => {
+    if (!pl.posts.length) return;
+    const name = `${String(i + 1).padStart(2, '0')}_spiral_posts.stl`;
+    files.push({ name, data: toPrintSTL(buildPostBars(pl.posts)) });
+    lines.push(`  ${name}  —  ${pl.posts.length} posts for the spiral; glue them upright against the outside wall of every turn (see the 3D view)`);
+  });
+  const counts = new Map();
+  for (const st of layout.stands) counts.set(st.h, (counts.get(st.h) || 0) + 1);
+  if (counts.size) {
+    lines.push('', 'Stands (raise the track; print the number shown):');
+    for (const [h, n] of [...counts].sort((a, b) => a[0] - b[0])) {
+      const name = `stand_${h}mm.stl`;
+      files.push({ name, data: toPrintSTL(buildStand(h, S)) });
+      lines.push(`  ${name}  x${n}`);
+    }
+  }
+  lines.push('', 'Joints: each piece starts with a slot (for a real track connector) and ends with a tab that slides under the next piece or under real track.');
+  lines.push(`Track sizes used: width ${S.trackWidth} mm, floor ${S.floorThick} mm, walls ${S.wallHeight} mm high. Check them with the fit-test coupon first.`);
+  files.push({ name: 'README.txt', data: new TextEncoder().encode(lines.join('\r\n')) });
+  download(makeZip(files), 'trackforge_pieces.zip');
+}
+function exportCoupon() {
+  const b = buildPiece({ type: 'straight', params: { length: 20 } }, state.settings);
+  download(new Blob([toPrintSTL(b.tris)]), 'fit_test_coupon.stl');
+}
+
+// ---------------- settings panel ----------------
+function renderSettings() {
+  const root = $('settings');
+  root.innerHTML = '<h2>Settings</h2>';
+  for (const grp of SETTING_GROUPS) {
+    const h = document.createElement('h3'); h.textContent = grp.title; root.appendChild(h);
+    const box = document.createElement('div'); box.className = 'pp';
+    for (const [key, label, unit] of grp.keys) {
+      const lab = document.createElement('label'); lab.textContent = label + (unit && unit !== 'end' ? ` (${unit})` : '');
+      let inp;
+      if (unit === 'end') {
+        inp = document.createElement('select');
+        inp.innerHTML = '<option value="holes">slot</option><option value="tab">tab</option><option value="plain">plain</option>';
+        inp.value = state.settings[key];
+      } else { inp = document.createElement('input'); inp.type = 'number'; inp.step = 'any'; inp.value = state.settings[key]; }
+      inp.onchange = () => {
+        state.settings[key] = unit === 'end' ? inp.value : parseFloat(inp.value) || DEFAULT_SETTINGS[key];
+        rebuild();
+      };
+      box.append(lab, inp);
+    }
+    root.appendChild(box);
+  }
+  // calibration with the user's real car: the biggest step towards real-world accuracy
+  const cal = document.createElement('div');
+  cal.innerHTML = `<h3>Calibrate with my car</h3>
+    <p class="hint" style="margin-top:0">Prop one real straight piece up so its top end is H mm high, let your car roll from the top (no push), and measure how far it rolls on the flat after it, D. Repeat 3 times and use the average.</p>
+    <div class="pp"><label>Ramp height H (mm)</label><input id="calH" type="number" value="100">
+    <label>Ramp length along the track (mm)</label><input id="calL" type="number" value="${state.settings.realStraight || 300}">
+    <label>Roll-out on the flat D (mm)</label><input id="calD" type="number" placeholder="measure"></div>
+    <button id="calGo" class="wide" style="margin-top:8px">Set rolling loss from my test</button><p class="hint" id="calOut"></p>`;
+  root.appendChild(cal);
+  cal.querySelector('#calGo').onclick = () => {
+    const mu = calibrateRoll(+$('calH').value, +$('calL').value, +$('calD').value);
+    if (!mu) { $('calOut').textContent = 'Check the numbers: the ramp length must be longer than its height, and D must be measured.'; return; }
+    state.settings.rollLoss = +mu.toFixed(4);
+    renderSettings(); rebuild();
+    $('calOut').textContent = `Rolling loss set to ${mu.toFixed(4)} from your car.`;
+  };
+  const reset = document.createElement('button'); reset.textContent = 'Reset to defaults'; reset.className = 'wide'; reset.style.marginTop = '10px';
+  reset.onclick = () => { state.settings = { ...DEFAULT_SETTINGS }; renderSettings(); rebuild(); };
+  root.appendChild(reset);
+  const note = document.createElement('p'); note.className = 'hint';
+  note.textContent = 'The track sizes are starting guesses. Measure a real piece of your track with calipers (or a ruler) and enter your numbers.';
+  root.appendChild(note);
+}
+
+// ---------------- wiring ----------------
+// Fill sizes the description left open with the user's measured real pieces.
+const realCount = () => ['realStraight', 'realCurveRadius', 'realCurveAngle', 'realLoopHeight'].filter((k) => state.settings[k] > 0).length;
+function withRealSizes(pc) {
+  const S = state.settings, p = { ...pc.params };
+  const fill = (key, v) => { if (p[key] === undefined && v > 0) p[key] = v; };
+  if (pc.type === 'straight') fill('length', S.realStraight);
+  if (pc.type === 'curve') { fill('radius', S.realCurveRadius); fill('angle', S.realCurveAngle); }
+  // a real loop's outside height = 2 × centre radius + 2 × floor thickness
+  if (pc.type === 'loop') fill('radius', S.realLoopHeight > 0 ? (S.realLoopHeight - 2 * S.floorThick) / 2 : 0);
+  return { ...pc, params: p };
+}
+
+function exportConnectors() {
+  const n = Math.max(1, Math.min(40, parseInt($('connCount').value, 10) || 1));
+  const one = buildConnector(state.settings), S = state.settings;
+  const cols = Math.ceil(Math.sqrt(n)), out = new Float32Array(one.length * n);
+  for (let k = 0; k < n; k++) {
+    const dx = (k % cols) * (S.connLen + 6), dz = Math.floor(k / cols) * (S.connWidth + 6);
+    for (let i = 0; i < one.length; i += 3) { out[k * one.length + i] = one[i] + dx; out[k * one.length + i + 1] = one[i + 1]; out[k * one.length + i + 2] = one[i + 2] + dz; }
+  }
+  download(new Blob([toPrintSTL(out)]), `connector_1to1_x${n}.stl`);
+}
+
+// ---------------- AI designer ----------------
+let aiCtrl = null;
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+function aiLog(html, cls = '') {
+  const li = document.createElement('li'); li.className = cls; li.innerHTML = html;
+  $('aiLog').appendChild(li); $('aiLog').scrollTop = 1e9;
+}
+async function aiStatus() {
+  try {
+    const r = await (await fetch('/api/ai/status')).json();
+    $('aiKeyState').textContent = r.hasKey ? '✔ saved' : '— needed';
+    if (!r.hasKey) $('aiKeyBox').open = true;
+  } catch { $('aiKeyState').textContent = '(server offline)'; }
+}
+async function aiDesign() {
+  const prompt = $('aiPrompt').value.trim();
+  if (!prompt) { aiLog('Tell the AI what you want first.', 'bad'); return; }
+  $('aiLog').innerHTML = '';
+  $('aiGo').disabled = true; $('aiStop').disabled = false;
+  aiCtrl = new AbortController();
+  aiLog('Designing… the AI plans a track, test-runs it and fixes what fails.', 'muted');
+  try {
+    const res = await fetch('/api/ai/design', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: aiCtrl.signal,
+      body: JSON.stringify({ mode: $('aiMode').value, prompt, settings: state.settings }),
+    });
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let k;
+      while ((k = buf.indexOf('\n\n')) >= 0) {
+        const line = buf.slice(0, k); buf = buf.slice(k + 2);
+        if (line.startsWith('data: ')) onAiEvent(JSON.parse(line.slice(6)));
+      }
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError') aiLog(esc(e.message), 'bad'); else aiLog('Stopped.', 'muted');
+  }
+  $('aiGo').disabled = false; $('aiStop').disabled = true; aiCtrl = null;
+}
+function onAiEvent(ev) {
+  if (ev.type === 'say') aiLog(esc(ev.text), 'say');
+  else if (ev.type === 'test') {
+    const t = ev.testRun || {};
+    aiLog(`<b>Test run ${ev.n}</b> ${ev.ok ? '✔ passed' : '✖ found problems'}${ev.note ? ` — ${esc(ev.note)}` : ''}` +
+      `<br><span class="muted">${t.finished ? `finished in ${t.timeSeconds} s, top speed ${t.topSpeed} m/s` : 'car did not finish'}</span>` +
+      (ev.problems?.length ? `<ul>${ev.problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>` : ''), ev.ok ? 'ok' : 'bad');
+    state.pieces = ev.pieces; state.selected = -1; rebuild(ev.n === 1); // show each version as it is tested
+  } else if (ev.type === 'final') {
+    state.pieces = ev.pieces; state.selected = Number.isInteger(ev.focus) ? ev.focus : -1;
+    rebuild(true);
+    aiLog(`<b>Done: ${esc(ev.title)}</b> (after ${ev.tests} test runs)<br>${esc(ev.summary)}` +
+      (ev.known_issues ? `<br><span class="bad">Known issue: ${esc(ev.known_issues)}</span>` : ''), ev.report?.ok ? 'ok' : 'bad');
+    $('desc').value = `AI design: ${ev.title}`; state.text = $('desc').value; save();
+  } else if (ev.type === 'error') aiLog(esc(ev.text), 'bad');
+}
+$('aiGo').onclick = aiDesign;
+$('aiStop').onclick = () => aiCtrl?.abort();
+$('aiKeySave').onclick = async () => {
+  await fetch('/api/ai/key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: $('aiKey').value }) });
+  $('aiKey').value = ''; aiStatus();
+};
+aiStatus();
+
+function describe(append) {
+  state.text = $('desc').value;
+  const { pieces, notes } = parseDescription(state.text);
+  if (!pieces.length) notes.unshift('I could not find any track pieces in that description.');
+  let list = append ? [...state.pieces.filter((p, i) => !(p.type === 'finish' && i === state.pieces.length - 1)), ...pieces] : pieces;
+  if (list.length) list = completeTrack(list, append ? [] : notes);
+  state.pieces = list.map(withRealSizes); state.selected = -1;
+  if (realCount()) notes.push(`Using your measured real piece sizes (1:1) wherever the description gave no size.`);
+  $('notes').innerHTML = notes.map((n) => `<li>${n}</li>`).join('');
+  rebuild(true);
+}
+$('desc').value = state.text;
+$('build').onclick = () => describe(false);
+$('append').onclick = () => describe(true);
+$('examples').innerHTML = EXAMPLES.map((e, i) => `<button data-i="${i}">${e.length > 38 ? e.slice(0, 36) + '…' : e}</button>`).join('');
+$('examples').onclick = (e) => { const i = e.target.dataset.i; if (i != null) { $('desc').value = EXAMPLES[i]; describe(false); } };
+$('addType').innerHTML = Object.entries(PIECES).map(([k, v]) => `<option value="${k}">${v.icon} ${v.label}</option>`).join('');
+$('addPiece').onclick = () => {
+  const type = $('addType').value;
+  const at = state.pieces.length && state.pieces[state.pieces.length - 1].type === 'finish' && type !== 'finish' ? state.pieces.length - 1 : state.pieces.length;
+  state.pieces.splice(at, 0, withRealSizes({ type, params: {} })); state.selected = at; rebuild();
+};
+$('splitBed').onclick = () => {
+  if (!state.pieces.length) return;
+  const baked = state.pieces.map((p, i) => (p.type === 'start' ? { ...p, params: { ...pieceParams(resolved[i] || p), auto: false } } : p));
+  state.pieces = splitForBed(baked, state.settings); state.selected = -1; rebuild(); };
+$('clear').onclick = () => { state.pieces = []; state.selected = -1; $('notes').innerHTML = ''; rebuild(); };
+$('run').onclick = startRun;
+$('fit').onclick = fitView;
+$('showStands').onchange = () => (standGroup.visible = $('showStands').checked);
+$('exportZip').onclick = exportZip;
+$('coupon').onclick = exportCoupon;
+$('connector').onclick = exportConnectors;
+$('stuntRamp').onclick = () => download(new Blob([toPrintSTL(buildPiece({ type: 'kicker', params: {} }, state.settings).tris)]), 'addon_stunt_ramp.stl');
+
+const ray = new THREE.Raycaster(); let downAt = null;
+renderer.domElement.addEventListener('pointerdown', (e) => (downAt = [e.clientX, e.clientY]));
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
+  const hit = ray.intersectObjects(trackGroup.children)[0];
+  state.selected = hit ? hit.object.userData.index : -1;
+  renderList();
+});
+
+renderSettings();
+resize();
+const qs = new URLSearchParams(location.search);
+if (qs.has('example')) { $('desc').value = EXAMPLES[+qs.get('example')] || EXAMPLES[0]; describe(false); if (qs.has('split')) $('splitBed').click(); if (qs.has('run')) startRun(); }
+else if (state.pieces.length) rebuild(true); else describe(false);
+renderer.setAnimationLoop((now) => { animateRun(now); controls.update(); renderer.render(scene, camera); });
+window.trackforge = { state, get layout() { return layout; }, startRun, exportZip };

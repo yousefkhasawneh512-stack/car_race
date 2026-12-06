@@ -1,0 +1,62 @@
+// Small local web server for TrackForge: node server.js  ->  http://localhost:5178
+// It also runs the AI designer, so your API key never goes to the browser.
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT) || 5178;
+const KEY_FILE = path.join(root, 'anthropic_key.txt'); // optional; ANTHROPIC_API_KEY works too
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
+
+const readKey = () => { try { return fs.readFileSync(KEY_FILE, 'utf8').trim() || null; } catch { return null; } };
+const readBody = (req) => new Promise((ok, bad) => {
+  let s = ''; req.on('data', (c) => { s += c; if (s.length > 2e6) req.destroy(); });
+  req.on('end', () => { try { ok(JSON.parse(s || '{}')); } catch (e) { bad(e); } }); req.on('error', bad);
+});
+const json = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+
+async function api(req, res, url) {
+  if (url === '/api/ai/status') return json(res, 200, { hasKey: !!(readKey() || process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN) });
+  if (url === '/api/ai/key' && req.method === 'POST') {
+    const { key } = await readBody(req);
+    if (key) fs.writeFileSync(KEY_FILE, String(key).trim()); else fs.rmSync(KEY_FILE, { force: true });
+    return json(res, 200, { ok: true });
+  }
+  if (url === '/api/ai/design' && req.method === 'POST') {
+    const body = await readBody(req);
+    const { designTrack, friendlyError } = await import('./src/ai.js');
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+    const ctrl = new AbortController();
+    res.on('close', () => ctrl.abort());
+    const emit = (ev) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(ev)}\n\n`); };
+    try {
+      await designTrack({ mode: body.mode, prompt: String(body.prompt || '').slice(0, 4000), settings: body.settings, apiKey: readKey(), signal: ctrl.signal }, emit);
+    } catch (err) {
+      if (!ctrl.signal.aborted) emit({ type: 'error', text: friendlyError(err) });
+    }
+    emit({ type: 'done' });
+    return res.end();
+  }
+  json(res, 404, { error: 'unknown' });
+}
+
+http.createServer(async (req, res) => {
+  let url = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  if (url.startsWith('/api/')) {
+    try { return await api(req, res, url); } catch (e) { if (!res.headersSent) return json(res, 500, { error: String(e.message) }); return res.end(); }
+  }
+  if (url === '/') url = '/index.html';
+  if (url.endsWith('anthropic_key.txt')) { res.writeHead(403); return res.end(); }
+  let file = url.startsWith('/vendor/three/')
+    ? path.join(root, 'node_modules', 'three', url.slice('/vendor/three/'.length))
+    : path.join(root, url);
+  file = path.normalize(file);
+  if (!file.startsWith(root) || file.includes(`${path.sep}node_modules${path.sep}@anthropic-ai`)) { res.writeHead(403); return res.end(); }
+  fs.readFile(file, (err, data) => {
+    if (err) { res.writeHead(404); return res.end('not found'); }
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+    res.end(data);
+  });
+}).listen(PORT, '127.0.0.1', () => console.log(`TrackForge running at http://localhost:${PORT}`));
