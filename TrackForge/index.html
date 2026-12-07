@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TrackForge — describe a track, print it</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script type="importmap">
+    { "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }
+  </script>
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="logo">◢◣</span> TrackForge</div>
+    <div class="tag">Describe a track → get 3D-printable pieces that join real 1:64 orange track</div>
+  </header>
+
+  <main>
+    <aside class="left">
+      <section class="card ai">
+        <h2>✨ AI designer</h2>
+        <select id="aiMode" class="wide">
+          <option value="custom">Custom track — describe your own</option>
+          <option value="real">Based on something real — a race circuit, road, coaster…</option>
+          <option value="piece">One special track piece</option>
+        </select>
+        <textarea id="aiPrompt" rows="4" placeholder="e.g. a fast desk track with two loops and a jump that fits in 1.5 m × 60 cm"></textarea>
+        <div class="row">
+          <button id="aiGo" class="primary">Design with AI</button>
+          <button id="aiStop" class="ghost" disabled>Stop</button>
+        </div>
+        <ol id="aiLog" class="ailog"></ol>
+        <details id="aiKeyBox">
+          <summary class="hint" style="display:inline">API key <span id="aiKeyState"></span></summary>
+          <div class="row">
+            <input id="aiKey" type="password" placeholder="sk-ant-…" style="flex:1" autocomplete="off" />
+            <button id="aiKeySave">Save</button>
+          </div>
+          <p class="hint">The AI uses Claude, so it needs an Anthropic API key (console.anthropic.com). It is stored only on this computer in <code>anthropic_key.txt</code> and each design uses some API credit.</p>
+        </details>
+      </section>
+
+      <section class="card">
+        <h2>1 · Describe your track</h2>
+        <textarea id="desc" rows="5" placeholder="e.g. start from a 60 cm tower, then a loop, a banked right turn, a 10 cm jump, a spiral down and the finish"></textarea>
+        <div class="row">
+          <button id="build" class="primary">Build track</button>
+          <button id="append" title="Add these pieces to the end of the current track">Add to end</button>
+        </div>
+        <div class="chips" id="examples"></div>
+        <ul class="notes" id="notes"></ul>
+        <p class="hint">Words it knows: start / tower, straight, turn left/right, banked, hairpin, s-curve, ramp up/down, bump, loop, double loop, jump, stunt ramp, spiral / corkscrew, finish. Sizes in mm, cm, m or inches (a plain number means cm).</p>
+      </section>
+
+      <section class="card">
+        <h2>2 · Pieces <span id="pieceCount" class="muted"></span></h2>
+        <ol id="pieces"></ol>
+        <div class="row">
+          <select id="addType"></select>
+          <button id="addPiece">Add piece</button>
+        </div>
+        <div class="row">
+          <button id="splitBed" title="Cut long straights and wide curves so every part fits your printer">Split to fit my printer</button>
+          <button id="clear" class="ghost">Clear</button>
+        </div>
+      </section>
+    </aside>
+
+    <section class="viewer">
+      <div id="canvasWrap"></div>
+      <div class="toolbar">
+        <button id="run" class="primary">▶ Test run</button>
+        <label><input type="checkbox" id="follow" /> Follow car</label>
+        <label>Speed <select id="slow"><option value="1">1×</option><option value="0.5">½×</option><option value="0.25" selected>¼×</option></select></label>
+        <label><input type="checkbox" id="showStands" checked /> Stands</label>
+        <button id="fit">Fit view</button>
+      </div>
+      <div id="result" class="result"></div>
+      <div class="stats" id="stats"></div>
+    </section>
+
+    <aside class="right">
+      <section class="card">
+        <h2>3 · Print it</h2>
+        <button id="exportZip" class="primary wide">Download all pieces (.zip of STL)</button>
+        <p class="hint" style="margin-top:0">Pieces too big for your printer are cut into parts automatically. Each part is its own file, and they clip together like normal track.</p>
+        <button id="coupon" class="wide">Download fit-test coupon (print this first)</button>
+        <p class="hint">Print the 6 cm coupon first and check that it clicks onto your real track. If it is loose or too tight, change the sizes below and print it again.</p>
+        <div class="row">
+          <button id="connector" style="flex:1">Download 1:1 connectors</button>
+          <input id="connCount" type="number" value="4" min="1" max="40" style="width:60px" title="How many" />
+        </div>
+        <button id="stuntRamp" class="wide" style="margin-top:8px">Download add-on stunt ramp</button>
+        <p class="hint">Connectors are copies of the little clip that joins two track ends, sized from your measurements. They join real↔real, real↔printed and printed↔printed track. The stunt ramp has its own base and clips onto the end of any track with one connector.</p>
+      </section>
+
+      <section class="card">
+        <details>
+          <summary><h2 style="display:inline">Measure my track (1:1)</h2></summary>
+          <svg viewBox="0 0 270 250" class="measure" aria-label="Where to measure the track and connector">
+            <text x="0" y="12">Track end, seen from the front</text>
+            <path d="M30 70 H240 V40 H232 V62 H38 V40 H30 Z" class="trk" />
+            <path d="M30 84 H240" class="dim" /><text x="105" y="98">A width</text>
+            <path d="M250 62 V70" class="dim" /><text x="244" y="82" text-anchor="end">B floor</text>
+            <path d="M22 40 V62" class="dim" /><text x="0" y="36">C wall</text>
+            <text x="0" y="122">Track end, seen from below</text>
+            <path d="M30 132 H240 V182 H30 Z" class="trk" />
+            <rect x="60" y="148" width="16" height="18" class="hole" />
+            <path d="M30 194 H68" class="dim" /><text x="30" y="207">D slot centre</text>
+            <path d="M60 140 H76" class="dim" /><text x="112" y="207">E slot length</text>
+            <path d="M88 148 V166" class="dim" /><text x="190" y="207">F slot width</text>
+            <text x="0" y="230">G connector length · H connector width</text>
+            <text x="0" y="245">Real pieces: straight length, curve radius &amp; angle, loop height</text>
+          </svg>
+          <p class="hint">Measure with calipers (a ruler works for lengths). A–C go in “Track size”, D–F in “Joints”, G–H in “1:1 connector”, and the piece sizes in “My real pieces”. After that, “a loop, two straights and a right turn” is built the same size as your real pieces.</p>
+        </details>
+      </section>
+      <section class="card" id="settings"></section>
+      <p class="hint small">Not affiliated with Mattel. Hot Wheels® is a trademark of Mattel; this tool only makes parts meant to connect to that style of track.</p>
+    </aside>
+  </main>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
