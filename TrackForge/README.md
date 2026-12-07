@@ -70,11 +70,17 @@ Type a goal into "Describe your track" and press Build track:
 - **"a drag race where cars reach 10 km/h"**: two identical lanes side by side.
   With identical cars it is a dead heat, and the app says so; your real cars decide it.
 - **"a race with 3 overtakes"**: two lanes side by side, 25 mm apart, from the same
-  start height. A bump slows a car for a moment, so bumps take turns between the
-  lanes and the lead swaps each time. The race is simulated with both cars and a
+  start height. A bump slows a car for a moment, so the car in front gets the next
+  bump and the lead swaps each time. The pieces come already cut to fit your printer,
+  because every joint costs a little speed: the race you see is the race you print. The race is simulated with both cars and a
   pass only counts once the new leader is 1 cm ahead. Long, gentle bumps and a slow
   start work best (a fast car flies off a short tall bump). Up to about 13
   overtakes fit; if you ask for more, it builds as many as it can and tells you.
+
+**Two different cars:** in Settings → "Car B" enter your second car's weight, front
+area, drag, rolling loss, wheels and bounce (empty boxes = same as car A). Races,
+overtakes and drag races then use both cars as they really are: a heavier or
+lower-friction car gains ground by itself, and the builder uses that.
 
 The result is a normal track you can change. With two lanes, the **Lane 1 / Lane 2**
 buttons pick which lane you edit, and the race and the goal are checked again after

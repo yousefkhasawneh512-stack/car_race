@@ -6,7 +6,7 @@ import { simulate, autoStartHeight, calibrateRoll } from './physics.js';
 import { DEFAULT_SETTINGS, SETTING_GROUPS } from './settings.js';
 import { toPrintSTL, makeZip, download } from './export.js';
 import { autoFix, robustness } from './optimize.js';
-import { parseGoal, goalText, speedText, race, checkGoal, makeDragRace, makeOvertakeRace, solveStartForSpeed, stripGoalWords, lanePitch } from './goals.js';
+import { parseGoal, goalText, speedText, race, checkGoal, makeDragRace, makeOvertakeRace, solveStartForSpeed, stripGoalWords, lanePitch, carBSettings, CAR_KEYS } from './goals.js';
 
 const $ = (id) => document.getElementById(id);
 const STORE = 'trackforge.v1';
@@ -28,10 +28,12 @@ const state = {
   other: saved?.other ?? null,
   editLane: saved?.editLane ?? 1,
   goal: saved?.goal ?? null,
+  carB: saved?.carB ?? {}, // car B (red, lane 2): only the values that differ from car A
 };
 let layout = null, resolved = [], autoH = null, lastSim = null;
 let otherLayout = null, otherResolved = [], raceInfo = null;
-const save = () => localStorage.setItem(STORE, JSON.stringify({ text: state.text, pieces: state.pieces, settings: state.settings, other: state.other, editLane: state.editLane, goal: state.goal }));
+const save = () => localStorage.setItem(STORE, JSON.stringify({ text: state.text, pieces: state.pieces, settings: state.settings, other: state.other, editLane: state.editLane, goal: state.goal, carB: state.carB }));
+const laneS = (lane) => (lane === 2 ? carBSettings(state.settings, state.carB) : state.settings); // settings with that lane's car
 const laneZ = (lane) => (lane - 1) * lanePitch(state.settings);
 const lanePieces = (lane) => (lane === state.editLane ? state.pieces : state.other);
 
@@ -109,11 +111,11 @@ function resize() {
 new ResizeObserver(resize).observe(wrap);
 
 // ---------------- building ----------------
-function resolveList(list) {
-  const h = autoStartHeight(list, state.settings, layoutTrack);
+function resolveList(list, S = state.settings) {
+  const h = autoStartHeight(list, S, layoutTrack);
   return { h, list: list.map((p) => (p.type === 'start' && (p.params?.auto ?? true) && h ? { ...p, params: { ...p.params, height: h } } : p)) };
 }
-function resolvePieces() { const r = resolveList(state.pieces); autoH = r.h; return r.list; }
+function resolvePieces() { const r = resolveList(state.pieces, laneS(state.editLane)); autoH = r.h; return r.list; }
 
 // meshes and stands of one lane
 function addLane(lay, group, sgroup, mat, pickable) {
@@ -155,15 +157,16 @@ function rebuild(fit = false) {
   addLane(layout, trackGroup, standGroup, MAT, true);
   trackGroup.position.z = standGroup.position.z = laneZ(state.editLane);
   if (state.other?.length) {
-    otherResolved = resolveList(state.other).list;
+    otherResolved = resolveList(state.other, laneS(3 - state.editLane)).list;
     otherLayout = layoutTrack(otherResolved, state.settings);
     addLane(otherLayout, otherGroup, otherStands, MAT_OTHER, false);
     otherGroup.position.z = otherStands.position.z = laneZ(3 - state.editLane);
     const lanes = state.editLane === 1 ? [resolved, otherResolved] : [otherResolved, resolved];
-    raceInfo = race(lanes, state.settings);
+    raceInfo = race(lanes, state.settings, 10, null, laneS(2));
   }
   standGroup.visible = otherStands.visible = $('showStands').checked;
-  lastSim = simulate(layout.placed, state.settings, state.settings.launchSpeed);
+  const SE = laneS(state.editLane);
+  lastSim = simulate(layout.placed, SE, SE.launchSpeed);
   renderList(); renderStats();
   if (fit) fitView();
 }
@@ -309,12 +312,13 @@ addEventListener('resize', placeResult);
 function stopRun() { run = null; car.visible = car2.visible = false; $('hud').hidden = true; $('pause').disabled = $('step').disabled = true; }
 function startRun() {
   if (!layout) return;
-  const sim = simulate(layout.placed, state.settings, state.settings.launchSpeed);
+  const SE = laneS(state.editLane), SO = laneS(3 - state.editLane);
+  const sim = simulate(layout.placed, SE, SE.launchSpeed);
   lastSim = sim; renderStats();
   failMark.visible = false;
   // simT is time inside the simulation; it moves at the chosen speed (1× = real time)
   const sims = { [state.editLane]: sim };
-  if (otherLayout) sims[3 - state.editLane] = simulate(otherLayout.placed, state.settings, state.settings.launchSpeed);
+  if (otherLayout) sims[3 - state.editLane] = simulate(otherLayout.placed, SO, SO.launchSpeed);
   run = { sim, sims, simT: 0, last: performance.now(), paused: false };
   car.visible = !!sims[1]; car2.visible = !!sims[2]; $('hud').hidden = false;
   $('pause').disabled = $('step').disabled = false; $('pause').textContent = '⏸';
@@ -451,6 +455,7 @@ function renderSettings() {
     }
     root.appendChild(box);
   }
+  renderCarB(root);
   // calibration with the user's real car: the biggest step towards real-world accuracy
   const cal = document.createElement('div');
   cal.innerHTML = `<h3>Calibrate with my car</h3>
@@ -565,7 +570,7 @@ async function aiDesign() {
   try {
     const res = await fetch('/api/ai/design', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: aiCtrl.signal,
-      body: JSON.stringify({ mode: $('aiMode').value, prompt, settings: state.settings, engine: $('aiEngine').value, model: $('aiModel').value }),
+      body: JSON.stringify({ mode: $('aiMode').value, prompt, settings: state.settings, carB: state.carB, engine: $('aiEngine').value, model: $('aiModel').value }),
     });
     const reader = res.body.getReader(), dec = new TextDecoder();
     let buf = '';
@@ -617,11 +622,12 @@ function describeGoal(goal) {
   const S = state.settings, notes = [];
   const speedNote = 'Speeds are the toy car\'s real speed; the full-size look is 64 times faster because the car is 1:64.';
   if (goal.overtakes !== undefined) {
-    const r = makeOvertakeRace(goal.overtakes, S);
+    const r = makeOvertakeRace(goal.overtakes, S, { S2: laneS(2) });
     setLanes(r.lanes[0], r.lanes[1], { overtakes: goal.overtakes });
-    notes.push(`Two lanes side by side, ${lanePitch(S) - S.trackWidth} mm apart, with the same start height. A bump slows a car for a moment, so the bumps take turns between the lanes and the lead swaps each time: ${r.overtakes} overtake${r.overtakes === 1 ? '' : 's'} in the test race.`);
+    notes.push(`Two lanes side by side, ${lanePitch(S) - S.trackWidth} mm apart, with the same start height. A bump slows a car for a moment, so the car in front gets the next bump and the lead swaps each time: ${r.overtakes} overtake${r.overtakes === 1 ? '' : 's'} in the test race.`);
     if (!r.ok) notes.push(r.note);
-    notes.push('Both cars are the same, so the race only works if both lanes are built the same way. Change any bump and the race is checked again.');
+    notes.push(Object.keys(state.carB).length ? `Car B (red) is set up differently from car A (blue) in Settings → “Car B”, and the race uses both cars as set.` : 'Both cars are the same here. If your two real cars differ, enter car B in Settings → “Car B” and build again: weight, drag and rolling loss change who passes where.');
+    notes.push('The pieces are already cut to fit your printer, so the race you see is the race you print (every joint costs a little speed). Change any piece and the race is checked again.');
     if (goal.topSpeed) notes.push('The speed goal was left out: the overtakes decide the start height here.');
     return notes;
   }
@@ -638,7 +644,7 @@ function describeGoal(goal) {
     }
     notes.push(r.ok ? `The start hill is ${r.height} mm high, so the car reaches ${speedText(r.top)} at the bottom.` : (r.note || `The closest it gets is ${speedText(r.top)}.`));
     notes.push(speedNote);
-    if (goal.dragRace) notes.push('Two identical lanes and identical cars give a dead heat. Real cars differ a little, and that decides the winner.');
+    if (goal.dragRace) notes.push(Object.keys(state.carB).length ? 'Two identical lanes; car B is set up differently in Settings, so the race shows who wins.' : 'Two identical lanes and identical cars give a dead heat. Enter your second car in Settings → “Car B” to see who wins.');
     return notes;
   }
   // "drag race" with no speed: two identical lanes of what was described
@@ -725,6 +731,21 @@ $('robust').onclick = () => {
   showRobust(robustness(state.pieces, state.settings));
 };
 const splitList = (list, res) => splitForBed(list.map((p, i) => (p.type === 'start' ? { ...p, params: { ...pieceParams(res[i] || p), auto: false } } : p)), state.settings);
+// car B: the second car in a race; empty boxes mean "same as car A"
+const CAR_LABELS = { carMass: ['Weight', 'g'], carArea: ['Front area', 'cm²'], carCd: ['Drag coefficient', ''], rollLoss: ['Rolling loss', ''], wallLoss: ['Wall rub loss', ''], wheelDia: ['Wheel diameter', 'mm'], wheelMass: ['Weight of all 4 wheels', 'g'], tipRatio: ['Tip-over ratio', ''], restitution: ['Landing bounce', ''] };
+function renderCarB(root) {
+  const box = document.createElement('div');
+  box.innerHTML = `<h3>Car B (red car, lane 2 in races)</h3><p class="hint" style="margin-top:0">Leave a box empty to use the same value as car A (the blue car, set above). Weigh and measure your second car the same way.</p>`;
+  const pp = document.createElement('div'); pp.className = 'pp';
+  for (const k of CAR_KEYS) {
+    const lab = document.createElement('label'); lab.textContent = CAR_LABELS[k][0] + (CAR_LABELS[k][1] ? ` (${CAR_LABELS[k][1]})` : '');
+    const inp = document.createElement('input'); inp.type = 'number'; inp.step = 'any'; inp.placeholder = String(state.settings[k]);
+    inp.value = state.carB[k] ?? '';
+    inp.onchange = () => { const v = parseFloat(inp.value); if (Number.isFinite(v)) state.carB[k] = v; else delete state.carB[k]; rebuild(); };
+    pp.append(lab, inp);
+  }
+  box.appendChild(pp); root.appendChild(box);
+}
 $('splitBed').onclick = () => {
   if (!state.pieces.length) return;
   if (state.other?.length) state.other = splitList(state.other, otherResolved);

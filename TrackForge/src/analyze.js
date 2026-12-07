@@ -2,7 +2,7 @@
 // Used by the AI designer (server) and can be used by the page.
 import { PIECES, layoutTrack, triStats, fitsBed, pieceParams, len, sub, splitForBed } from './geometry.js';
 import { simulate, autoStartHeight } from './physics.js';
-import { race, checkGoal } from './goals.js';
+import { race, checkGoal, carBSettings } from './goals.js';
 
 // Track parts that pass through each other (or too close above each other for the car).
 export function findCollisions(placed, S) {
@@ -63,16 +63,16 @@ export function analyzeTrack(pieces, S, opts = {}) {
   const { autoHeight, pieces: resolved } = resolveAuto(pieces, S);
   const { layout, sim, problems: lane1Problems, ok: lane1Ok } = judge(resolved, S);
   let problems = lane1Problems, ok = lane1Ok, raceInfo = null, goalInfo = null, lane2Resolved = null;
-  const { goal, lane2 } = opts;
+  const { goal, lane2 } = opts, S2 = carBSettings(S, opts.carB); // car B races on lane 2
   if (lane2?.length || goal) {
     let r = null;
     if (lane2?.length) {
       const bad2 = lane2.map((p, i) => (!PIECES[p?.type] ? i : -1)).filter((i) => i >= 0);
       if (bad2.length) return { ok: false, problems: [`Lane 2: unknown piece type at index ${bad2.join(', ')}.`] };
-      lane2Resolved = resolveAuto(lane2, S).pieces;
-      const j2 = judge(lane2Resolved, S);
+      lane2Resolved = resolveAuto(lane2, S2).pieces;
+      const j2 = judge(lane2Resolved, S2);
       problems = [...problems.map((p) => `Lane 1: ${p}`), ...j2.problems.map((p) => `Lane 2: ${p}`)];
-      r = race([resolved, lane2Resolved], S);
+      r = race([resolved, lane2Resolved], S, 10, null, S2);
       raceInfo = { leadChanges: r.leadChanges, winner: ['dead heat', 'lane 1', 'lane 2'][r.winner] ?? 'nobody finished', timesSeconds: r.times, gapSeconds: r.gap, passes: r.passes };
     }
     const g = checkGoal(goal, sim, r);

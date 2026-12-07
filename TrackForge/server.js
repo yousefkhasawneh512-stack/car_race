@@ -35,7 +35,7 @@ async function api(req, res, url) {
     res.on('close', () => ctrl.abort());
     const emit = (ev) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(ev)}\n\n`); };
     try {
-      const job = { mode: body.mode, prompt: String(body.prompt || '').slice(0, 4000), settings: body.settings, signal: ctrl.signal };
+      const job = { mode: body.mode, prompt: String(body.prompt || '').slice(0, 4000), settings: body.settings, carB: body.carB, signal: ctrl.signal };
       if (body.engine === 'local') await (await import('./src/localai.js')).designTrackLocal({ ...job, model: body.model }, emit);
       else await designTrack({ ...job, apiKey: readKey() }, emit);
     } catch (err) {

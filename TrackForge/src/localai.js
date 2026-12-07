@@ -25,7 +25,7 @@ const tools = [
     parameters: { type: 'object', required: ['title', 'pieces', 'summary'], properties: { title: { type: 'string' }, pieces: pieceSchema, lane2: pieceSchema, summary: { type: 'string' }, known_issues: { type: 'string' }, focus: { type: 'integer' } } } } },
 ];
 
-export async function designTrackLocal({ mode, prompt, settings, model, signal }, emit) {
+export async function designTrackLocal({ mode, prompt, settings, carB, model, signal }, emit) {
   const S = { ...DEFAULT_SETTINGS, ...(settings || {}) };
   const st = await ollamaStatus();
   if (!st.running) { emit({ type: 'error', text: 'The local AI needs Ollama running on this computer (ollama.com). It is not running.' }); return; }
@@ -35,7 +35,7 @@ export async function designTrackLocal({ mode, prompt, settings, model, signal }
   const goal = parseGoal(prompt);
   const messages = [
     { role: 'system', content: SYSTEM },
-    { role: 'user', content: userMessage(mode, S, prompt, goal) },
+    { role: 'user', content: userMessage(mode, S, prompt, goal, carB) },
   ];
   let tests = 0, final = null;
   for (let turn = 0; turn < 24 && !signal?.aborted; turn++) {
@@ -68,14 +68,14 @@ export async function designTrackLocal({ mode, prompt, settings, model, signal }
         if (bad) out = `Invalid input, nothing was tested: ${bad}`;
         else {
           tests++;
-          const clean = cleanPieces(args.pieces), r = analyzeTrack(clean, S, { goal, lane2 });
+          const clean = cleanPieces(args.pieces), r = analyzeTrack(clean, S, { goal, lane2, carB });
           emit({ type: 'test', n: tests, note: args.note || '', ok: r.ok, problems: r.problems, testRun: r.testRun, size: r.size, race: r.race, goal: r.goal, pieces: clean, lane2 });
           out = shortReport(r);
         }
       } else if (name === 'submit_design') {
         if (bad || typeof args.title !== 'string' || typeof args.summary !== 'string') out = `Invalid input, not accepted: ${bad || 'title and summary must be text'}`;
         else {
-          const clean = cleanPieces(args.pieces), r = analyzeTrack(clean, S, { goal, lane2 });
+          const clean = cleanPieces(args.pieces), r = analyzeTrack(clean, S, { goal, lane2, carB });
           if (!r.ok && !args.known_issues) out = `Not accepted, the test run still finds problems: ${r.problems.join(' | ')}. Fix them and test again.`;
           else {
             final = { title: args.title, pieces: clean, lane2, goal, summary: args.summary, known_issues: args.known_issues || '', focus: args.focus, report: { ok: r.ok, problems: r.problems, testRun: r.testRun, size: r.size, printing: r.printing, race: r.race, goal: r.goal } };

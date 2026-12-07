@@ -48,7 +48,7 @@ Modes:
 
 Goals: if the request has a goal, the message says "Goal" and test_track checks it; a design is only ok once the goal is met.
 - Speeds are the toy car's REAL speed (10 km/h = 2.78 m/s). Next to it, mention the "full-size look" (64 times faster, because the car is 1:64). The top speed mostly comes from the height of the drop: about v = √(2gh) less losses.
-- Races, overtakes and drag races need two lanes: give the second lane as "lane2" (a piece list, the first lane is "pieces"). The lanes are built side by side, 25 mm apart, so keep both straight (no curves), the same length, and both starting from the same fixed start height (auto false). Two identical lanes give a dead heat. An overtake is counted when the other car gets 10 mm or more ahead. A bump ("hump") slows a car for a moment, and long gentle bumps work best (a fast car flies off a short tall bump); put a bump in one lane and a straight of the SAME length in the other, alternating lanes, so the lead swaps each time. Slower cars (lower start) need smaller bumps.
+- Races, overtakes and drag races need two lanes: give the second lane as "lane2" (a piece list, the first lane is "pieces"). The lanes are built side by side, 25 mm apart, so keep both straight (no curves), the same length, and both starting from the same fixed start height (auto false). The car on lane2 is car B (its own weight, drag and rolling loss if the message gives them; otherwise the same as car A). Identical cars on identical lanes give a dead heat; a different car B gains or loses ground by itself, so use that too. An overtake is counted when the other car gets 10 mm or more ahead. A bump ("hump") slows a car for a moment, and long gentle bumps work best (a fast car flies off a short tall bump); put a bump in one lane and a straight of the SAME length in the other, alternating lanes, so the lead swaps each time. Slower cars (lower start) need smaller bumps.
 
 Write short, plain sentences for the user (they may be young): what you built, what the test runs found and fixed, and anything they should know.`;
 
@@ -95,8 +95,9 @@ export function cleanPieces(list) {
   });
 }
 
-export function userMessage(mode, S, prompt, goal) {
-  return `Mode: ${mode}\nSettings: ${settingsNote(S)}\n${goal ? `Goal (test_track checks it): ${goalText(goal)}\n` : ''}\nRequest: ${prompt}`;
+export function userMessage(mode, S, prompt, goal, carB) {
+  const b = Object.entries(carB || {}).map(([k, v]) => `${k} ${v}`).join(', ');
+  return `Mode: ${mode}\nSettings: ${settingsNote(S)}\n${b ? `Car B (races on lane2; other values as car A): ${b}\n` : ''}${goal ? `Goal (test_track checks it): ${goalText(goal)}\n` : ''}\nRequest: ${prompt}`;
 }
 
 export function shortReport(r) {
@@ -105,7 +106,7 @@ export function shortReport(r) {
 }
 
 // emit(event) sends progress to the page. Returns when the design is done.
-export async function designTrack({ mode, prompt, settings, apiKey, signal }, emit) {
+export async function designTrack({ mode, prompt, settings, carB, apiKey, signal }, emit) {
   const S = { ...DEFAULT_SETTINGS, ...(settings || {}) };
   const client = apiKey ? new Anthropic({ apiKey }) : new Anthropic();
   let tests = 0, final = null;
@@ -122,7 +123,7 @@ export async function designTrack({ mode, prompt, settings, apiKey, signal }, em
       if (bad) return `Invalid input, nothing was tested: ${bad}`;
       tests++;
       const clean = cleanPieces(pieces), clean2 = lane2?.length ? cleanPieces(lane2) : null;
-      const r = analyzeTrack(clean, S, { goal, lane2: clean2 });
+      const r = analyzeTrack(clean, S, { goal, lane2: clean2, carB });
       emit({ type: 'test', n: tests, note: note || '', ok: r.ok, problems: r.problems, testRun: r.testRun, size: r.size, race: r.race, goal: r.goal, pieces: clean, lane2: clean2 });
       return shortReport(r);
     },
@@ -145,7 +146,7 @@ export async function designTrack({ mode, prompt, settings, apiKey, signal }, em
       const bad = invalidPieces(pieces) || (lane2 ? invalidPieces(lane2) : null) || (typeof title !== 'string' || typeof summary !== 'string' ? 'title and summary must be text' : null);
       if (bad) return `Invalid input, not accepted: ${bad}`;
       const clean = cleanPieces(pieces), clean2 = lane2?.length ? cleanPieces(lane2) : null;
-      const r = analyzeTrack(clean, S, { goal, lane2: clean2 });
+      const r = analyzeTrack(clean, S, { goal, lane2: clean2, carB });
       if (!r.ok && !known_issues) return `Not accepted, the test run still finds problems: ${r.problems.join(' | ')}. Fix them and test again, or explain in known_issues why they cannot be fixed.`;
       final = { title, pieces: clean, lane2: clean2, goal, summary, known_issues: known_issues || '', focus, report: { ok: r.ok, problems: r.problems, testRun: r.testRun, size: r.size, printing: r.printing, race: r.race, goal: r.goal } };
       emit({ type: 'final', ...final, tests });
@@ -164,7 +165,7 @@ export async function designTrack({ mode, prompt, settings, apiKey, signal }, em
     fallbacks: 'default', // if the model declines, the API retries on a suitable model
     system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }],
     tools: [testTool, submitTool],
-    messages: [{ role: 'user', content: userMessage(mode, S, prompt, goal) }],
+    messages: [{ role: 'user', content: userMessage(mode, S, prompt, goal, carB) }],
   });
 
   for await (const stream of runner) {

@@ -1,6 +1,6 @@
 // Goal-based tracks: a speed to reach, or a two-lane race with a number of overtakes.
 // Speeds are the toy car's REAL speed; the "full-size look" (× 64 scale) is shown next to it.
-import { layoutTrack } from './geometry.js';
+import { layoutTrack, splitForBed } from './geometry.js';
 import { simulate } from './physics.js';
 import { judge } from './analyze.js';
 
@@ -43,8 +43,11 @@ const dotp = (p, ax, o) => (p[0] - o[0]) * ax[0] + (p[2] - o[2]) * ax[2];
 
 // Race two lanes (each a list of pieces with a fixed start height) with identical cars.
 // A lead change counts once the new leader is CLEAR mm ahead, so a near-tie is not an overtake.
-export function race(lanes, S, CLEAR = 10, atX = null) {
-  const sims = lanes.map((pcs) => simulate(layoutTrack(pcs, S).placed, S, S.launchSpeed));
+// S2 = settings for car B on lane 2 (its own weight, drag, rolling loss…); default the same car.
+export const CAR_KEYS = ['carMass', 'carArea', 'carCd', 'rollLoss', 'wallLoss', 'wheelDia', 'wheelMass', 'tipRatio', 'restitution'];
+export const carBSettings = (S, carB) => ({ ...S, ...Object.fromEntries(Object.entries(carB || {}).filter(([k, v]) => CAR_KEYS.includes(k) && Number.isFinite(v))) });
+export function race(lanes, S, CLEAR = 10, atX = null, S2 = S) {
+  const sims = lanes.map((pcs, i) => { const s = i ? S2 : S; return simulate(layoutTrack(pcs, s).placed, s, s.launchSpeed); });
   const [A, B] = sims;
   const f0 = A.frames[0].p, fN = A.frames[A.frames.length - 1].p;
   const L = Math.hypot(fN[0] - f0[0], fN[2] - f0[2]) || 1, axis = [(fN[0] - f0[0]) / L, 0, (fN[2] - f0[2]) / L];
@@ -85,6 +88,8 @@ export function checkGoal(goal, sim, raceResult) {
   return { problems, report };
 }
 
+// each lane gets its own piece objects, so editing one lane never changes the other
+const own = (list) => list.map((p) => ({ ...p, params: { ...p.params }, ...(p.range ? { range: [...p.range] } : {}) }));
 const fixedStart = (h, length = 450) => ({ type: 'start', params: { auto: false, height: h, length } });
 
 // Drag race: two identical straight lanes; the start height is solved so the top speed hits the target.
@@ -101,7 +106,7 @@ export function makeDragRace(target, S, runLength = 900) {
 // N-overtake race: N+1 sections; in each, one lane has a bump (slowing that car for a moment)
 // and the other a straight of the same length. Bumps alternate lanes and grow, so the lead
 // swaps every section. Heights are tuned one section at a time with the full physics.
-export function makeOvertakeRace(n, S, opts = {}) {
+export function makeOvertakeRace(n, S, opts = {}) { // opts.S2: car B's settings
   // Slow cars need only small bumps (a bump costs time ∝ h / v²) and stay on the track over the
   // crest (fast cars fly off it), so try the lowest start first and long gentle bumps.
   let best = null;
@@ -113,40 +118,44 @@ export function makeOvertakeRace(n, S, opts = {}) {
   return best;
 }
 
-function overtakeTry(n, S, startH, SEC, { onStep } = {}) {
-  const startLen = 450, A = [fixedStart(startH, startLen)], B = [fixedStart(startH, startLen)];
-  const tail = [{ type: 'straight', params: { length: 400 } }, { type: 'finish', params: {} }];
-  let lastH = 0;
+function overtakeTry(n, S, startH, SEC, { onStep, S2 = S } = {}) {
+  // every piece is cut to fit the printer straight away, so the race tested is the race printed
+  // (each extra joint costs a little speed and would change the count)
+  const cut = (pc) => splitForBed([pc], S);
+  const startLen = 450, A = cut(fixedStart(startH, startLen)), B = cut(fixedStart(startH, startLen));
+  const tail = [...cut({ type: 'straight', params: { length: 400 } }), { type: 'finish', params: {} }];
+  const cache = new Map();
+  const sec = (h) => { if (!cache.has(h)) cache.set(h, cut(h ? { type: 'hump', params: { height: h, length: SEC } } : { type: 'straight', params: { length: SEC } })); return cache.get(h); };
+  let leader = null; // the lane in front at the end of the last section
   for (let k = 0; k <= n; k++) {
-    const bumpLane = k % 2 === 0 ? A : B, flatLane = k % 2 === 0 ? B : A;
-    let found = false;
-    for (let h = 10; h <= 300; h += 5) {
-      const a = [...A, ...(bumpLane === A ? [{ type: 'hump', params: { height: h, length: SEC } }] : [{ type: 'straight', params: { length: SEC } }]), ...tail];
-      const b = [...B, ...(bumpLane === B ? [{ type: 'hump', params: { height: h, length: SEC } }] : [{ type: 'straight', params: { length: SEC } }]), ...tail];
-      const r = race([a, b], S, 10, startLen + (k + 1) * SEC); // lead where the next section begins
-      if (!r.finished[0] || !r.finished[1]) break;
-      const want = bumpLane === A ? -1 : 1;
-      // after section k the lead should have changed k times, with the bump lane now behind
-      if (r.leadChanges === k && r.leadAtX * want >= 15) {
-        bumpLane.push({ type: 'hump', params: { height: h, length: SEC } }); flatLane.push({ type: 'straight', params: { length: SEC } });
-        lastH = h; found = true; onStep?.(k, h); break;
+    // the car in front gets the bump; h = 0 means no bump (a different car B can pass on its own)
+    let best = null;
+    for (const bump of leader ? [leader] : [A, B]) {
+      for (let h = 0; h <= 300; h = h ? h + 5 : 10) {
+        const a = [...A, ...sec(bump === A ? h : 0), ...tail], b = [...B, ...sec(bump === B ? h : 0), ...tail];
+        const r = race([a, b], S, 10, startLen + (k + 1) * SEC, S2); // lead where the next section begins
+        if (!r.finished[0] || !r.finished[1]) break;
+        // after section k the lead has changed k times, and the bump lane is now 15 mm or more behind
+        if (r.leadChanges === k && r.leadAtX * (bump === A ? -1 : 1) >= 15) { if (!best || h < best.h) best = { h, bump }; break; }
       }
     }
-    if (!found) {
+    if (!best) {
       const got = Math.max(0, k - 1);
       A.push(...tail); B.push(...tail);
-      return { ok: false, overtakes: got, lanes: [A, B], note: `Only ${got} overtakes fit: after that the next bump would have to be so tall that the car flies off it or cannot get over it.` };
+      return { ok: false, overtakes: got, lanes: [own(A), own(B)], note: `Only ${got} overtakes fit: after that the next bump would have to be so tall that the car flies off it or cannot get over it.` };
     }
+    A.push(...sec(best.bump === A ? best.h : 0).map((p) => ({ ...p, params: { ...p.params } }))); B.push(...sec(best.bump === B ? best.h : 0).map((p) => ({ ...p, params: { ...p.params } })));
+    leader = best.bump === A ? B : A; onStep?.(k, best.h);
   }
   A.push(...tail); B.push(...tail);
-  const r = race([A, B], S);
-  return { ok: r.leadChanges === n, overtakes: r.leadChanges, lanes: [A, B], race: r };
+  const r = race([A, B], S, 10, null, S2);
+  return { ok: r.leadChanges === n, overtakes: r.leadChanges, lanes: [own(A), own(B)], race: r };
 }
 
 // Check a two-lane design (used by the AI tools and the page).
-export function judgeRace(lanes, S, goal) {
-  const j = lanes.map((l) => judge(l, S, null));
-  const r = race(lanes, S);
+export function judgeRace(lanes, S, goal, S2 = S) {
+  const j = lanes.map((l, i) => judge(l, i ? S2 : S));
+  const r = race(lanes, S, 10, null, S2);
   const g = checkGoal(goal, j[0].sim, r);
   const problems = [...j[0].problems.map((p) => `Lane 1: ${p}`), ...j[1].problems.map((p) => `Lane 2: ${p}`), ...g.problems];
   return { ok: problems.length === 0, problems, race: r, goal: g.report };
