@@ -189,11 +189,11 @@ function summary(type, P) {
   switch (type) {
     case 'start': return `${fmt(P.height)} mm high${P.auto ? ' (auto)' : ''}`;
     case 'straight': case 'finish': return `${fmt(P.length)} mm`;
-    case 'curve': return `${P.dir} ${fmt(P.angle)}°, r ${fmt(P.radius)}${P.bank ? `, banked ${P.bank}°` : ''}`;
+    case 'curve': return `${P.dir} ${fmt(P.angle)}°, r ${fmt(P.radius)}${P.bank ? `, banked ${P.bank}°` : ''}${P.wall ? `, walls ${P.wall} mm` : ''}`;
     case 'ramp': return `${P.rise > 0 ? 'up' : 'down'} ${fmt(Math.abs(P.rise))} mm`;
     case 'hump': return `${fmt(P.height)} mm`;
     case 'loop': return `${fmt(P.radius * 2)} mm tall`;
-    case 'spiral': return `${P.turns} turn ${P.dir}, ${P.rise > 0 ? 'up' : 'down'} ${fmt(Math.abs(P.rise))}`;
+    case 'spiral': return `${P.turns} turn ${P.dir}, ${P.rise > 0 ? 'up' : 'down'} ${fmt(Math.abs(P.rise))}${P.wall ? `, walls ${P.wall} mm` : ''}`;
     case 'jump': return `${fmt(P.gap)} mm gap`;
     case 'kicker': return `${fmt(P.angle)}° lip, lands ${fmt(P.gap)} mm on`;
     default: return '';
@@ -487,6 +487,21 @@ function renderSettings() {
     renderSettings(); rebuild();
     $('dropOut').textContent = `Landing bounce set to ${state.settings.restitution} from your car.`;
   };
+  // tilt test for the tip-over ratio: tan(tipping angle) = half wheel track ÷ centre-of-mass height
+  const tilt = document.createElement('div');
+  tilt.innerHTML = `<h3>Tilt test (tip-over ratio)</h3>
+    <p class="hint" style="margin-top:0">Put your car sideways across a flat board (a book cover works) with a strip of tape in front of its lower wheels so it cannot slide. Lift one edge slowly until the car tips over. Measure how high the edge is then, H, and the board length from the hinge to that edge, L.</p>
+    <div class="pp"><label>Edge height H (mm)</label><input id="tiltH" type="number" placeholder="measure">
+    <label>Board length L (mm)</label><input id="tiltL" type="number" value="200"></div>
+    <button id="tiltGo" class="wide" style="margin-top:8px">Set tip-over ratio from my test</button><p class="hint" id="tiltOut"></p>`;
+  root.appendChild(tilt);
+  tilt.querySelector('#tiltGo').onclick = () => {
+    const H = +$('tiltH').value, L = +$('tiltL').value;
+    if (!(H > 0 && L > H)) { $('tiltOut').textContent = 'Check the numbers: the board must be longer than the edge height.'; return; }
+    state.settings.tipRatio = +(H / Math.sqrt(L * L - H * H)).toFixed(3);
+    renderSettings(); rebuild();
+    $('tiltOut').textContent = `Tip-over ratio set to ${state.settings.tipRatio}; your car's centre of mass is about ${(state.settings.carHalfTrack / state.settings.tipRatio).toFixed(1)} mm high.`;
+  };
   const reset = document.createElement('button'); reset.textContent = 'Reset to defaults'; reset.className = 'wide'; reset.style.marginTop = '10px';
   reset.onclick = () => { state.settings = { ...DEFAULT_SETTINGS }; renderSettings(); rebuild(); };
   root.appendChild(reset);
@@ -732,7 +747,7 @@ $('robust').onclick = () => {
 };
 const splitList = (list, res) => splitForBed(list.map((p, i) => (p.type === 'start' ? { ...p, params: { ...pieceParams(res[i] || p), auto: false } } : p)), state.settings);
 // car B: the second car in a race; empty boxes mean "same as car A"
-const CAR_LABELS = { carMass: ['Weight', 'g'], carArea: ['Front area', 'cm²'], carCd: ['Drag coefficient', ''], rollLoss: ['Rolling loss', ''], wallLoss: ['Wall rub loss', ''], wheelDia: ['Wheel diameter', 'mm'], wheelMass: ['Weight of all 4 wheels', 'g'], tipRatio: ['Tip-over ratio', ''], restitution: ['Landing bounce', ''] };
+const CAR_LABELS = { carMass: ['Weight', 'g'], carArea: ['Front area', 'cm²'], carCd: ['Drag coefficient', ''], rollLoss: ['Rolling loss', ''], wallLoss: ['Wall rub loss', ''], wheelDia: ['Wheel diameter', 'mm'], wheelMass: ['Weight of all 4 wheels', 'g'], carHalfTrack: ['Half wheel track', 'mm'], tipRatio: ['Tip-over ratio', ''], restitution: ['Landing bounce', ''] };
 function renderCarB(root) {
   const box = document.createElement('div');
   box.innerHTML = `<h3>Car B (red car, lane 2 in races)</h3><p class="hint" style="margin-top:0">Leave a box empty to use the same value as car A (the blue car, set above). Weigh and measure your second car the same way.</p>`;

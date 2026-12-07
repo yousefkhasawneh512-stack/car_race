@@ -45,6 +45,7 @@ export const DEFAULT_SETTINGS = {
   carMass: 35,         // g — weigh your car on a kitchen scale
   carArea: 5,          // cm² seen from the front (width × height of the car)
   carCd: 0.4,          // drag coefficient (estimate for a small toy car)
+  carHalfTrack: 13,    // mm, half the distance between the centres of the left and right wheels (ruler; estimate for a ~30 mm wide car)
   tipRatio: 1.75,      // sideways ÷ down force at which the car tips over a wall (estimate: half the car width ÷ height of its centre of mass)
   restitution: 0.3,    // bounce on landing (estimate) — measure it with the drop test below: √(bounce ÷ drop)
   wheelDia: 10,        // mm — measure one wheel of your car
@@ -78,7 +79,7 @@ export const SETTING_GROUPS = [
   { title: 'Test-run physics (measure what you can)', keys: [
     ['rollLoss', 'Rolling loss (calibrate below)', ''], ['wallLoss', 'Wall rub loss', ''],
     ['launchSpeed', 'Launcher speed', 'm/s'], ['carMass', 'Car weight', 'g'], ['carArea', 'Car front area', 'cm²'],
-    ['carCd', 'Car drag coefficient', ''], ['tipRatio', 'Tip-over ratio', ''], ['restitution', 'Landing bounce (drop test below)', ''],
+    ['carCd', 'Car drag coefficient', ''], ['carHalfTrack', 'Half wheel track (left–right wheel centres ÷ 2)', 'mm'], ['tipRatio', 'Tip-over ratio (tilt test below)', ''], ['restitution', 'Landing bounce (drop test below)', ''],
     ['wheelDia', 'Wheel diameter', 'mm'], ['wheelMass', 'Weight of all 4 wheels', 'g'], ['jointStep', 'Step at each joint', 'mm'],
     ['safetyMargin', 'Start height margin', '%']] },
 ];

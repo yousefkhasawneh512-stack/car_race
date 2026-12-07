@@ -89,6 +89,23 @@ switched off for races, because changing one lane changes who wins. The AI desig
 understands the same goals: test_track checks them, and a design that misses the
 goal is refused.
 
+## Taller walls for spirals and tight curves
+
+Curves and spirals have a **Wall height** setting (0 = the normal wall). A car in a
+fast, tight turn tips over about its outer wheels. A normal 4 mm wall does not stop
+that, because the wheel (5 mm radius) can climb it. A wall taller than the wheel
+radius stops the wheel, and the car can only roll over the wall's top edge, which
+needs much more force: the limit becomes half wheel track ÷ (centre-of-mass height −
+wall height). A wall as tall as the car's centre of mass holds the car in, and the
+side push then only rubs on the wall (that costs a little speed, as wall rub). With
+the default car, 6 mm lets a 15 cm spiral after a loop work, and 8 mm holds the car
+in completely. 🔧 Auto-fix raises walls by itself when that is the smallest fix.
+
+To make it match your car, measure the **half wheel track** (distance between the
+centres of the left and right wheels ÷ 2) with a ruler, and do the **tilt test** in
+Settings: tilt a board with the car standing sideways on it until it tips. The app
+works out your car's centre-of-mass height from the two numbers.
+
 ## AI designer
 
 Pick what you want in the **AI designer** box:

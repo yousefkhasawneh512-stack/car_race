@@ -119,7 +119,7 @@ export const PIECES = {
   },
   curve: {
     label: 'Curve', icon: '↶', params: [dir('dir', 'Direction', 'left'),
-      num('angle', 'Angle', '°', 90, 5, 360, 5), num('radius', 'Radius', 'mm', 200, 80, 1500, 10), num('bank', 'Banking', '°', 0, 0, 45, 1)],
+      num('angle', 'Angle', '°', 90, 5, 360, 5), num('radius', 'Radius', 'mm', 200, 80, 1500, 10), num('bank', 'Banking', '°', 0, 0, 45, 1), num('wall', 'Wall height (0 = normal)', 'mm', 0, 0, 30, 1)],
     core(P) {
       const d = P.dir === 'right' ? -1 : 1, A = P.angle * DEG, R = P.radius;
       const pos = (f) => { const a = A * f; return [R * Math.sin(a), 0, -d * R * (1 - Math.cos(a))]; };
@@ -163,7 +163,7 @@ export const PIECES = {
   spiral: {
     label: 'Spiral', icon: '🌀', params: [dir('dir', 'Direction', 'left'),
       num('turns', 'Turns', '', 1, 0.25, 5, 0.25), num('radius', 'Radius', 'mm', 150, 80, 600, 10),
-      num('rise', 'Height change (minus = down)', 'mm', -120, -1500, 1500, 10), num('bank', 'Banking', '°', 12, 0, 40, 1)],
+      num('rise', 'Height change (minus = down)', 'mm', -120, -1500, 1500, 10), num('bank', 'Banking', '°', 12, 0, 40, 1), num('wall', 'Wall height (0 = normal)', 'mm', 0, 0, 30, 1)],
     core(P) {
       const d = P.dir === 'right' ? -1 : 1, A = 2 * Math.PI * P.turns, R = P.radius;
       const pos = (f) => { const a = A * f; return [R * Math.sin(a), P.rise * smooth(f), -d * R * (1 - Math.cos(a))]; };
@@ -298,6 +298,7 @@ const mapQ = (q, fp, fd) => ({ ...q, p: fp(q.p), t: fd(q.t), u: fd(q.u), s: fd(q
 // Build a piece (or one printable part of it) in its own frame.
 export function buildPiece(piece, S) {
   const P = pieceParams(piece);
+  if (P.wall > S.wallHeight) S = { ...S, wallHeight: P.wall }; // taller side walls on this piece
   const core = PIECES[piece.type].core(P);
   const Z = zoneLen(S);
   const [f0, f1] = piece.range || [0, 1];
@@ -374,7 +375,8 @@ export function layoutTrack(pieces, S) {
   const placed = pieces.map((pc, index) => {
     const b = buildPiece(pc, S);
     const W = F;
-    const drive = b.drive.map((q) => ({ ...mapQ(q, (v) => fW(W, v), (d) => dW(W, d)), piece: index }));
+    const wall = Math.max(S.wallHeight, b.params.wall || 0);
+    const drive = b.drive.map((q) => ({ ...mapQ(q, (v) => fW(W, v), (d) => dW(W, d)), piece: index, wall }));
     if (index > 0 && airBefore) drive[0].air = true; // the car arrives through the air
     airBefore = b.airAfter;
     const out = { ...b, index, frame: W, drive, type: pc.type };
