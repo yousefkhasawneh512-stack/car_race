@@ -644,12 +644,29 @@ $('aiKeySave').onclick = async () => {
 };
 aiStatus();
 
+// Slow builders run in a background worker so the tab stays responsive.
+// If workers are unavailable, they run here as before.
+const JOBS = { makeOvertakeRace, makeDragRace, solveStartForSpeed };
+let worker = null, jobId = 0;
+const pending = new Map();
+function inWorker(job, ...args) {
+  try {
+    if (!worker) {
+      worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+      worker.onmessage = ({ data }) => { const p = pending.get(data.id); pending.delete(data.id); data.error ? p.bad(new Error(data.error)) : p.ok(data.result); };
+      worker.onerror = (e) => { for (const p of pending.values()) p.bad(e); pending.clear(); worker = null; };
+    }
+    return new Promise((ok, bad) => { const id = ++jobId; pending.set(id, { ok, bad }); worker.postMessage({ id, job, args }); })
+      .catch(() => JOBS[job](...args));
+  } catch { return Promise.resolve(JOBS[job](...args)); }
+}
+
 // Goals in the description: "N overtakes" builds a two-lane race, "reach N km/h" solves the drop height.
-function describeGoal(goal) {
+async function describeGoal(goal) {
   const S = state.settings, notes = [];
   const speedNote = 'Speeds are the toy car\'s real speed; the full-size look is 64 times faster because the car is 1:64.';
   if (goal.overtakes !== undefined) {
-    const r = makeOvertakeRace(goal.overtakes, S, { S2: laneS(2) });
+    const r = await inWorker('makeOvertakeRace', goal.overtakes, S, { S2: laneS(2) });
     setLanes(r.lanes[0], r.lanes[1], { overtakes: goal.overtakes });
     notes.push(`Two lanes side by side, ${lanePitch(S) - S.trackWidth} mm apart, with the same start height. A bump slows a car for a moment, so the car in front gets the next bump and the lead swaps each time: ${r.overtakes} overtake${r.overtakes === 1 ? '' : 's'} in the test race.`);
     if (!r.ok) notes.push(r.note);
@@ -662,11 +679,11 @@ function describeGoal(goal) {
     const rest = parseDescription(stripGoalWords(state.text)).pieces.filter((p) => !['start', 'finish'].includes(p.type));
     let r;
     if (goal.dragRace || !rest.length) {
-      const d = makeDragRace(goal.topSpeed, S);
+      const d = await inWorker('makeDragRace', goal.topSpeed, S);
       r = { ok: d.ok, pieces: d.lanes[0], top: d.top, height: d.height, note: d.note };
       setLanes(d.lanes[0], goal.dragRace ? d.lanes[1] : null, { topSpeed: goal.topSpeed, ...(goal.dragRace ? { dragRace: true } : {}) });
     } else {
-      r = solveStartForSpeed(completeTrack(rest.map(withRealSizes), []), S, goal.topSpeed);
+      r = await inWorker('solveStartForSpeed', completeTrack(rest.map(withRealSizes), []), S, goal.topSpeed);
       setLanes(r.pieces, null, { topSpeed: goal.topSpeed });
     }
     notes.push(r.ok ? `The start hill is ${r.height} mm high, so the car reaches ${speedText(r.top)} at the bottom.` : (r.note || `The closest it gets is ${speedText(r.top)}.`));
@@ -686,7 +703,11 @@ function describe(append, then) {
   const goal = append ? null : parseGoal(state.text);
   if (goal) {
     $('notes').innerHTML = '<li>Working out the track for your goal…</li>';
-    setTimeout(() => { const notes = describeGoal(goal); state.selected = -1; $('notes').innerHTML = notes.map((n) => `<li>${esc(n)}</li>`).join(''); rebuild(true); then?.(); }, 20);
+    $('build').disabled = true;
+    describeGoal(goal).then((notes) => {
+      state.selected = -1; $('notes').innerHTML = notes.map((n) => `<li>${esc(n)}</li>`).join(''); rebuild(true); then?.();
+    }, (e) => { $('notes').innerHTML = `<li>${esc(e.message || e)}</li>`; })
+      .finally(() => { $('build').disabled = false; });
     return;
   }
   if (!append) { state.other = null; state.editLane = 1; state.goal = null; }

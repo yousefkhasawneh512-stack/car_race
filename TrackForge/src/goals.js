@@ -47,7 +47,7 @@ const dotp = (p, ax, o) => (p[0] - o[0]) * ax[0] + (p[2] - o[2]) * ax[2];
 export const CAR_KEYS = ['carMass', 'carArea', 'carCd', 'rollLoss', 'wallLoss', 'wheelDia', 'wheelMass', 'carHalfTrack', 'tipRatio', 'restitution'];
 export const carBSettings = (S, carB) => ({ ...S, ...Object.fromEntries(Object.entries(carB || {}).filter(([k, v]) => CAR_KEYS.includes(k) && Number.isFinite(v))) });
 export function race(lanes, S, CLEAR = 10, atX = null, S2 = S) {
-  const sims = lanes.map((pcs, i) => { const s = i ? S2 : S; return simulate(layoutTrack(pcs, s).placed, s, s.launchSpeed); });
+  const sims = lanes.map((pcs, i) => { const s = i ? S2 : S; return simulate(layoutTrack(pcs, s, { mesh: false }).placed, s, s.launchSpeed); });
   const [A, B] = sims;
   const f0 = A.frames[0].p, fN = A.frames[A.frames.length - 1].p;
   const L = Math.hypot(fN[0] - f0[0], fN[2] - f0[2]) || 1, axis = [(fN[0] - f0[0]) / L, 0, (fN[2] - f0[2]) / L];
@@ -95,7 +95,7 @@ const fixedStart = (h, length = 450) => ({ type: 'start', params: { auto: false,
 // Drag race: two identical straight lanes; the start height is solved so the top speed hits the target.
 export function makeDragRace(target, S, runLength = 900) {
   const lane = (h) => [fixedStart(h), { type: 'straight', params: { length: runLength } }, { type: 'finish', params: {} }];
-  const top = (h) => simulate(layoutTrack(lane(h), S).placed, S, S.launchSpeed).topSpeed;
+  const top = (h) => simulate(layoutTrack(lane(h), S, { mesh: false }).placed, S, S.launchSpeed).topSpeed;
   let lo = 30, hi = 2000;
   if (top(hi) < target) return { ok: false, note: `Even a 2 m drop only reaches ${speedText(top(hi))}.`, lanes: [lane(hi), lane(hi)] };
   for (let k = 0; k < 30; k++) { const m = (lo + hi) / 2; if (top(m) < target) lo = m; else hi = m; }
@@ -180,7 +180,7 @@ export function solveStartForSpeed(pieces, S, target) {
   let si = list.findIndex((p) => p.type === 'start');
   if (si < 0) { list.unshift({ type: 'start', params: {} }); si = 0; }
   const withH = (h) => list.map((p, i) => (i === si ? { ...p, params: { ...p.params, auto: false, height: h } } : p));
-  const top = (h) => simulate(layoutTrack(withH(h), S).placed, S, S.launchSpeed).topSpeed;
+  const top = (h) => simulate(layoutTrack(withH(h), S, { mesh: false }).placed, S, S.launchSpeed).topSpeed;
   let lo = 30, hi = 2000;
   if (top(hi) < target) return { ok: false, pieces: withH(hi), top: top(hi) };
   if (top(lo) > target) return { ok: false, pieces: withH(lo), top: top(lo) };
