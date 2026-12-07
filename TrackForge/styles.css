@@ -76,3 +76,5 @@ details[open] summary::before { content: '▾ '; }
 .ailog .muted { color: var(--muted); }
 .ailog ul { margin: 2px 0 0; padding-left: 14px; color: var(--muted); }
 code { font-size: 11px; }
+.ailog a { color: var(--orange2); }
+button:disabled { opacity: .45; cursor: not-allowed; }

@@ -23,3 +23,21 @@ w('sitemap.xml','<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://w
 w('404.html','<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=%s"><title>Irbid Drive</title><a href="%s">Irbid Drive</a>\n'%(URL,URL))
 w('.nojekyll','')
 print('site ->',OUT,len(html),'chars')
+
+# TrackForge (describe a toy-car track -> printable pieces) at <URL>trackforge/.
+# Static copy: three.js comes from a CDN instead of the local server. The AI designer
+# needs the local server (it keeps the user's Claude key on their computer), so the page
+# shows how to get it there; src/ai.js is not published.
+TF=os.path.join(ROOT,'TrackForge'); TO=os.path.join(OUT,'trackforge')
+os.makedirs(os.path.join(TO,'src'),exist_ok=True)
+page=open(os.path.join(TF,'index.html'),encoding='utf-8').read()
+a='"/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/"'
+assert page.count(a)==1,'TrackForge importmap not found'
+cdn='https://cdn.jsdelivr.net/npm/three@0.170.0/'
+page=page.replace(a,'"%sbuild/three.module.js", "three/addons/": "%sexamples/jsm/"'%(cdn,cdn))
+page=page.replace('<title>','<link rel="canonical" href="%strackforge/">\n  <meta name="description" content="TrackForge: describe a toy-car track and get 3D-printable pieces that join real 1:64 orange track, with a physics test run.">\n  <title>'%URL,1)
+open(os.path.join(TO,'index.html'),'w',encoding='utf-8',newline='\n').write(page)
+for n in ['styles.css']+['src/'+f for f in sorted(os.listdir(os.path.join(TF,'src'))) if f.endswith('.js') and f!='ai.js']:
+  open(os.path.join(TO,n),'w',encoding='utf-8',newline='\n').write(open(os.path.join(TF,n),encoding='utf-8').read())
+w('sitemap.xml','<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>%s</loc><lastmod>%s</lastmod></url><url><loc>%strackforge/</loc><lastmod>%s</lastmod></url></urlset>\n'%(URL,datetime.date.today().isoformat(),URL,datetime.date.today().isoformat()))
+print('trackforge ->',TO)

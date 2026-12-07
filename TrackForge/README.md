@@ -16,8 +16,8 @@ installed with `npm install` the first time.
 
 ## How to use it
 
-1. **Describe the track**, e.g. *"start from a 60 cm tower, then a loop, a
-   banked right turn, a 10 cm jump and the finish"*. Words it knows: start /
+1. **Describe the track**, e.g. *"start from a 50 cm tower, then a loop, a
+   banked right turn radius 60 cm, a 10 cm jump and the finish"*. Words it knows: start /
    tower, straight, turn left/right, banked, hairpin, s-curve, ramp up/down,
    bump, loop, jump, spiral / corkscrew, finish. Counts work too ("two loops",
    "3 bumps"). Sizes can be mm, cm, m or inches; a plain number means cm.

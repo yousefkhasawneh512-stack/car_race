@@ -9,10 +9,10 @@ import { toPrintSTL, makeZip, download } from './export.js';
 const $ = (id) => document.getElementById(id);
 const STORE = 'trackforge.v1';
 const EXAMPLES = [
-  'start from a 60 cm tower, then a loop, a banked right turn, a 10 cm jump and the finish',
-  'two loops, a hairpin, three bumps and a big jump',
-  'a long straight, an s-curve, a spiral down 2 turns, then a tight left turn',
-  'a 30 cm tall loop, a ramp down 10 cm, a banked left turn 180 degrees, a jump',
+  'start from a 50 cm tower, then a loop, a banked right turn radius 60 cm, a 10 cm jump and the finish',
+  'two loops, three bumps and a big jump',
+  'a long straight, an s-curve, a ramp down 10 cm, a bump and the finish',
+  'a 30 cm tall loop, a ramp down 10 cm, a banked left turn radius 80 cm, a jump',
 ];
 
 // ---------------- state ----------------
@@ -402,10 +402,19 @@ function aiLog(html, cls = '') {
 }
 async function aiStatus() {
   try {
-    const r = await (await fetch('/api/ai/status')).json();
+    const res = await fetch('/api/ai/status');
+    if (!res.ok) throw new Error('no server');
+    const r = await res.json();
     $('aiKeyState').textContent = r.hasKey ? '✔ saved' : '— needed';
     if (!r.hasKey) $('aiKeyBox').open = true;
-  } catch { $('aiKeyState').textContent = '(server offline)'; }
+  } catch { aiUnavailable(); }
+}
+// The website copy has no server: the AI must run on the user's computer with their own key.
+function aiUnavailable() {
+  $('aiGo').disabled = true; $('aiKeyBox').hidden = true; $('aiLog').innerHTML = '';
+  aiLog('The AI designer runs in the TrackForge app on your computer, because it uses your own Claude API key. ' +
+    'Get it from <a href="https://github.com/yousefkhasawneh512-stack/car_race/tree/main/TrackForge" target="_blank" rel="noopener">GitHub</a> ' +
+    'and double-click “Start TrackForge.cmd”. Everything else works right here.', 'muted');
 }
 async function aiDesign() {
   const prompt = $('aiPrompt').value.trim();
