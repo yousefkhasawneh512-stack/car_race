@@ -57,6 +57,32 @@ little each time. It reports something like "finishes in 96 of 100 runs" and
 the most common reason a run failed. Auto-fix also uses this, so it prefers
 designs that keep working when the real car differs a bit.
 
+## 🎯 Goal tracks: a speed, a drag race, or a number of overtakes
+
+Type a goal into "Describe your track" and press Build track:
+
+- **"reach 10 km/h"** (or "top speed 3 m/s"): TrackForge finds the start-hill
+  height that gives exactly that top speed with the full physics. Speeds are the
+  toy car's **real** speed: 10 km/h is 2.78 m/s, from a drop of about 43 cm. Next
+  to it you see the "full-size look", 64 times faster because the car is 1:64
+  (10 km/h for the toy looks like 640 km/h for a real car). Other pieces in the
+  description stay: "a loop then a bump, top speed 12 km/h" keeps the loop and bump.
+- **"a drag race where cars reach 10 km/h"**: two identical lanes side by side.
+  With identical cars it is a dead heat, and the app says so; your real cars decide it.
+- **"a race with 3 overtakes"**: two lanes side by side, 25 mm apart, from the same
+  start height. A bump slows a car for a moment, so bumps take turns between the
+  lanes and the lead swaps each time. The race is simulated with both cars and a
+  pass only counts once the new leader is 1 cm ahead. Long, gentle bumps and a slow
+  start work best (a fast car flies off a short tall bump). Up to about 13
+  overtakes fit; if you ask for more, it builds as many as it can and tells you.
+
+The result is a normal track you can change. With two lanes, the **Lane 1 / Lane 2**
+buttons pick which lane you edit, and the race and the goal are checked again after
+every change. The download has both lanes (`lane1_…`, `lane2_…`). Auto-fix is
+switched off for races, because changing one lane changes who wins. The AI designer
+understands the same goals: test_track checks them, and a design that misses the
+goal is refused.
+
 ## AI designer
 
 Pick what you want in the **AI designer** box:
@@ -146,5 +172,6 @@ sizes you measure.
 - `src/ai.js` — Claude designer (runs in `server.js`, never in the browser)
 - `src/localai.js` — local designer through Ollama (also in `server.js`)
 - `src/optimize.js` — Auto-fix and the robustness check (in the browser)
+- `src/goals.js` — goals: speed targets, two-lane races and overtake counting
 - `src/export.js` — STL and zip writers
 - `src/main.js` — 3D view and UI (three.js)

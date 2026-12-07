@@ -1,7 +1,8 @@
 // Optional local AI designer through Ollama (https://ollama.com): runs fully on this computer,
 // no API key. Only used if the user has installed Ollama and a model that can call tools.
 // Same tools and the same full physics checks as the Claude designer; usually lower quality.
-import { SYSTEM, settingsNote, pieceSchema, invalidPieces, cleanPieces, shortReport } from './ai.js';
+import { SYSTEM, pieceSchema, invalidPieces, cleanPieces, shortReport, userMessage } from './ai.js';
+import { parseGoal } from './goals.js';
 import { analyzeTrack } from './analyze.js';
 import { DEFAULT_SETTINGS } from './settings.js';
 
@@ -19,9 +20,9 @@ export async function ollamaStatus() {
 
 const tools = [
   { type: 'function', function: { name: 'test_track', description: 'Build the track and test-run the car with real physics. Piece numbers in problems count from 1. Returns ok, problems and test-run numbers.',
-    parameters: { type: 'object', required: ['pieces'], properties: { pieces: pieceSchema, note: { type: 'string', description: 'What you changed in this version.' } } } } },
+    parameters: { type: 'object', required: ['pieces'], properties: { pieces: pieceSchema, lane2: pieceSchema, note: { type: 'string', description: 'What you changed in this version.' } } } } },
   { type: 'function', function: { name: 'submit_design', description: 'Hand the final design to the user. It is tested again and refused if it still has problems, unless known_issues explains why they cannot be fixed.',
-    parameters: { type: 'object', required: ['title', 'pieces', 'summary'], properties: { title: { type: 'string' }, pieces: pieceSchema, summary: { type: 'string' }, known_issues: { type: 'string' }, focus: { type: 'integer' } } } } },
+    parameters: { type: 'object', required: ['title', 'pieces', 'summary'], properties: { title: { type: 'string' }, pieces: pieceSchema, lane2: pieceSchema, summary: { type: 'string' }, known_issues: { type: 'string' }, focus: { type: 'integer' } } } } },
 ];
 
 export async function designTrackLocal({ mode, prompt, settings, model, signal }, emit) {
@@ -31,9 +32,10 @@ export async function designTrackLocal({ mode, prompt, settings, model, signal }
   const use = model && st.models.includes(model) ? model : st.models[0];
   if (!use) { emit({ type: 'error', text: 'Ollama has no model yet. Install one that can use tools, for example: ollama pull qwen2.5:7b (about 4.7 GB).' }); return; }
   emit({ type: 'say', text: `Using the local model ${use}.` });
+  const goal = parseGoal(prompt);
   const messages = [
     { role: 'system', content: SYSTEM },
-    { role: 'user', content: `Mode: ${mode}\nSettings: ${settingsNote(S)}\n\nRequest: ${prompt}` },
+    { role: 'user', content: userMessage(mode, S, prompt, goal) },
   ];
   let tests = 0, final = null;
   for (let turn = 0; turn < 24 && !signal?.aborted; turn++) {
@@ -60,22 +62,23 @@ export async function designTrackLocal({ mode, prompt, settings, model, signal }
       let args = call.function?.arguments ?? {};
       if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
       let out;
-      const bad = invalidPieces(args.pieces);
+      const bad = invalidPieces(args.pieces) || (args.lane2?.length ? invalidPieces(args.lane2) : null);
+      const lane2 = args.lane2?.length && !bad ? cleanPieces(args.lane2) : null;
       if (name === 'test_track') {
         if (bad) out = `Invalid input, nothing was tested: ${bad}`;
         else {
           tests++;
-          const clean = cleanPieces(args.pieces), r = analyzeTrack(clean, S);
-          emit({ type: 'test', n: tests, note: args.note || '', ok: r.ok, problems: r.problems, testRun: r.testRun, size: r.size, pieces: clean });
+          const clean = cleanPieces(args.pieces), r = analyzeTrack(clean, S, { goal, lane2 });
+          emit({ type: 'test', n: tests, note: args.note || '', ok: r.ok, problems: r.problems, testRun: r.testRun, size: r.size, race: r.race, goal: r.goal, pieces: clean, lane2 });
           out = shortReport(r);
         }
       } else if (name === 'submit_design') {
         if (bad || typeof args.title !== 'string' || typeof args.summary !== 'string') out = `Invalid input, not accepted: ${bad || 'title and summary must be text'}`;
         else {
-          const clean = cleanPieces(args.pieces), r = analyzeTrack(clean, S);
+          const clean = cleanPieces(args.pieces), r = analyzeTrack(clean, S, { goal, lane2 });
           if (!r.ok && !args.known_issues) out = `Not accepted, the test run still finds problems: ${r.problems.join(' | ')}. Fix them and test again.`;
           else {
-            final = { title: args.title, pieces: clean, summary: args.summary, known_issues: args.known_issues || '', focus: args.focus, report: { ok: r.ok, problems: r.problems, testRun: r.testRun, size: r.size, printing: r.printing } };
+            final = { title: args.title, pieces: clean, lane2, goal, summary: args.summary, known_issues: args.known_issues || '', focus: args.focus, report: { ok: r.ok, problems: r.problems, testRun: r.testRun, size: r.size, printing: r.printing, race: r.race, goal: r.goal } };
             emit({ type: 'final', ...final, tests });
             out = 'Accepted.';
           }

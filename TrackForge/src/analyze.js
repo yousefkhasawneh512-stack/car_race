@@ -2,6 +2,7 @@
 // Used by the AI designer (server) and can be used by the page.
 import { PIECES, layoutTrack, triStats, fitsBed, pieceParams, len, sub, splitForBed } from './geometry.js';
 import { simulate, autoStartHeight } from './physics.js';
+import { race, checkGoal } from './goals.js';
 
 // Track parts that pass through each other (or too close above each other for the car).
 export function findCollisions(placed, S) {
@@ -55,11 +56,30 @@ export function judge(resolved, S) {
   return { layout, sim, collisions, problems, ok: sim.ok && problems.length === 0 };
 }
 
-export function analyzeTrack(pieces, S) {
+// opts.goal: { topSpeed (m/s, the toy's real speed), overtakes }; opts.lane2: a second lane raced side by side.
+export function analyzeTrack(pieces, S, opts = {}) {
   const bad = pieces.map((p, i) => (!PIECES[p?.type] ? i : -1)).filter((i) => i >= 0);
   if (bad.length) return { ok: false, problems: [`Unknown piece type at index ${bad.join(', ')}. Allowed: ${Object.keys(PIECES).join(', ')}`] };
   const { autoHeight, pieces: resolved } = resolveAuto(pieces, S);
-  const { layout, sim, problems, ok } = judge(resolved, S);
+  const { layout, sim, problems: lane1Problems, ok: lane1Ok } = judge(resolved, S);
+  let problems = lane1Problems, ok = lane1Ok, raceInfo = null, goalInfo = null, lane2Resolved = null;
+  const { goal, lane2 } = opts;
+  if (lane2?.length || goal) {
+    let r = null;
+    if (lane2?.length) {
+      const bad2 = lane2.map((p, i) => (!PIECES[p?.type] ? i : -1)).filter((i) => i >= 0);
+      if (bad2.length) return { ok: false, problems: [`Lane 2: unknown piece type at index ${bad2.join(', ')}.`] };
+      lane2Resolved = resolveAuto(lane2, S).pieces;
+      const j2 = judge(lane2Resolved, S);
+      problems = [...problems.map((p) => `Lane 1: ${p}`), ...j2.problems.map((p) => `Lane 2: ${p}`)];
+      r = race([resolved, lane2Resolved], S);
+      raceInfo = { leadChanges: r.leadChanges, winner: ['dead heat', 'lane 1', 'lane 2'][r.winner] ?? 'nobody finished', timesSeconds: r.times, gapSeconds: r.gap, passes: r.passes };
+    }
+    const g = checkGoal(goal, sim, r);
+    problems = [...problems, ...g.problems];
+    goalInfo = g.report;
+    ok = problems.length === 0;
+  }
   let mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity], length = 0, tooBig = 0, vol = 0;
   for (const pl of layout.placed) {
     for (let i = 0; i < pl.drive.length; i++) {
@@ -74,16 +94,19 @@ export function analyzeTrack(pieces, S) {
     ok,
     problems,
     testRun: {
-      finished: sim.ok, timeSeconds: +sim.time.toFixed(2), finishSpeed: +sim.speed.toFixed(2), topSpeed: sim.topSpeed,
+      finished: sim.ok, timeSeconds: +sim.time.toFixed(2), finishSpeed: +sim.speed.toFixed(2), topSpeed: sim.topSpeed, topSpeedKmhReal: +(sim.topSpeed * 3.6).toFixed(1),
       airTimeSeconds: sim.airTime, loopTopForceG: Number.isFinite(sim.minTopMargin) ? +sim.minTopMargin.toFixed(2) : null,
       worstTipRatio: sim.maxTipRatio, speedEnteringEachPiece: sim.entrySpeeds,
       joints: sim.joints, energyLostAtJointsMJ: sim.jointLossMJ, energyLostToTrackFlexMJ: sim.sagLossMJ,
       worstSagMm: (sim.spans || []).length ? +Math.max(...sim.spans.map((sp) => sp.sag)).toFixed(2) : 0,
       highestBounceMm: sim.maxBounceMm, notes: (sim.events || []).filter((e) => !e.serious).map((e) => `Piece ${e.piece + 1}: ${e.note}`),
     },
+    ...(goalInfo ? { goal: goalInfo } : {}),
+    ...(raceInfo ? { race: raceInfo } : {}),
     autoStartHeight: autoHeight,
     size: { lengthOfTrack: Math.round(length), footprintX: Math.round(mx[0] - mn[0]), footprintZ: Math.round(mx[2] - mn[2]), height: Math.round(mx[1] - mn[1] + S.floorThick) },
     printing: { pieces: resolved.length, tooBigForBed: tooBig, partsAfterAutoSplit: tooBig ? splitForBed(resolved, S).length : resolved.length, plasticGramsSolid: Math.round((vol / 1000) * S.plaDensity) },
+    ...(lane2Resolved ? { resolvedLane2: lane2Resolved.map((p) => ({ type: p.type, params: pieceParams(p) })) } : {}),
     resolvedPieces: resolved.map((p) => ({ type: p.type, params: pieceParams(p), ...(p.range ? { range: p.range } : {}) })),
   };
 }

@@ -5,6 +5,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { betaTool } from '@anthropic-ai/sdk/helpers/beta/json-schema';
 import { PIECES } from './geometry.js';
 import { analyzeTrack } from './analyze.js';
+import { parseGoal, goalText } from './goals.js';
 import { DEFAULT_SETTINGS } from './settings.js';
 
 const MODEL = 'claude-opus-5-5';
@@ -44,6 +45,10 @@ Modes:
 - "custom": a new track from the user's description.
 - "real": a track based on something real the user names, such as a race circuit, a road, a roller coaster or a place. Reproduce its character and the order and direction of its corners at a size that fits, and say what you simplified. Do not copy the design of a commercial toy track set (for example a branded store-bought set); if asked for one, design an original track with similar features instead and say so.
 - "piece": the user wants one special track piece. Build it from the available piece types (a combination is fine), and test it between a start hill and a finish so its behaviour is proven. In submit_design, set focus to the index of the main piece.
+
+Goals: if the request has a goal, the message says "Goal" and test_track checks it; a design is only ok once the goal is met.
+- Speeds are the toy car's REAL speed (10 km/h = 2.78 m/s). Next to it, mention the "full-size look" (64 times faster, because the car is 1:64). The top speed mostly comes from the height of the drop: about v = √(2gh) less losses.
+- Races, overtakes and drag races need two lanes: give the second lane as "lane2" (a piece list, the first lane is "pieces"). The lanes are built side by side, 25 mm apart, so keep both straight (no curves), the same length, and both starting from the same fixed start height (auto false). Two identical lanes give a dead heat. An overtake is counted when the other car gets 10 mm or more ahead. A bump ("hump") slows a car for a moment, and long gentle bumps work best (a fast car flies off a short tall bump); put a bump in one lane and a straight of the SAME length in the other, alternating lanes, so the lead swaps each time. Slower cars (lower start) need smaller bumps.
 
 Write short, plain sentences for the user (they may be young): what you built, what the test runs found and fixed, and anything they should know.`;
 
@@ -90,6 +95,10 @@ export function cleanPieces(list) {
   });
 }
 
+export function userMessage(mode, S, prompt, goal) {
+  return `Mode: ${mode}\nSettings: ${settingsNote(S)}\n${goal ? `Goal (test_track checks it): ${goalText(goal)}\n` : ''}\nRequest: ${prompt}`;
+}
+
 export function shortReport(r) {
   const { resolvedPieces, ...rest } = r;
   return JSON.stringify({ ...rest, startHeightUsed: r.autoStartHeight });
@@ -100,20 +109,21 @@ export async function designTrack({ mode, prompt, settings, apiKey, signal }, em
   const S = { ...DEFAULT_SETTINGS, ...(settings || {}) };
   const client = apiKey ? new Anthropic({ apiKey }) : new Anthropic();
   let tests = 0, final = null;
+  const goal = parseGoal(prompt);
 
   const testTool = betaTool({
     name: 'test_track',
     description: 'Build the track from the piece list and test-run the car with real physics. Piece numbers in problems and notes count from 1 (the first piece in your list is piece 1). Returns ok, a list of problems, test-run numbers (time, speeds entering each piece, loop force, tip-over ratio), size and printing info.',
-    inputSchema: { type: 'object', additionalProperties: false, required: ['pieces'], properties: { pieces: pieceSchema, note: { type: 'string', description: 'One short sentence: what you changed in this version.' } } },
+    inputSchema: { type: 'object', additionalProperties: false, required: ['pieces'], properties: { pieces: pieceSchema, lane2: { ...pieceSchema, description: 'Only for races: the second lane, built beside the first.' }, note: { type: 'string', description: 'One short sentence: what you changed in this version.' } } },
     eager_input_streaming: true,
-    run: async ({ pieces, note }) => {
+    run: async ({ pieces, lane2, note }) => {
       if (signal?.aborted) throw new Error('stopped');
-      const bad = invalidPieces(pieces);
+      const bad = invalidPieces(pieces) || (lane2 ? invalidPieces(lane2) : null);
       if (bad) return `Invalid input, nothing was tested: ${bad}`;
       tests++;
-      const clean = cleanPieces(pieces);
-      const r = analyzeTrack(clean, S);
-      emit({ type: 'test', n: tests, note: note || '', ok: r.ok, problems: r.problems, testRun: r.testRun, size: r.size, pieces: clean });
+      const clean = cleanPieces(pieces), clean2 = lane2?.length ? cleanPieces(lane2) : null;
+      const r = analyzeTrack(clean, S, { goal, lane2: clean2 });
+      emit({ type: 'test', n: tests, note: note || '', ok: r.ok, problems: r.problems, testRun: r.testRun, size: r.size, race: r.race, goal: r.goal, pieces: clean, lane2: clean2 });
       return shortReport(r);
     },
   });
@@ -124,20 +134,20 @@ export async function designTrack({ mode, prompt, settings, apiKey, signal }, em
     inputSchema: {
       type: 'object', additionalProperties: false, required: ['title', 'pieces', 'summary'],
       properties: {
-        title: { type: 'string' }, pieces: pieceSchema,
+        title: { type: 'string' }, pieces: pieceSchema, lane2: { ...pieceSchema, description: 'Only for races: the second lane.' },
         summary: { type: 'string', description: 'For the user: what you built, what the tests found and how you fixed it.' },
         known_issues: { type: 'string', description: 'Only if a problem cannot be fixed: what and why.' },
         focus: { type: 'integer', description: 'Piece mode: index of the main piece.' },
       },
     },
     eager_input_streaming: true,
-    run: async ({ title, pieces, summary, known_issues, focus }) => {
-      const bad = invalidPieces(pieces) || (typeof title !== 'string' || typeof summary !== 'string' ? 'title and summary must be text' : null);
+    run: async ({ title, pieces, lane2, summary, known_issues, focus }) => {
+      const bad = invalidPieces(pieces) || (lane2 ? invalidPieces(lane2) : null) || (typeof title !== 'string' || typeof summary !== 'string' ? 'title and summary must be text' : null);
       if (bad) return `Invalid input, not accepted: ${bad}`;
-      const clean = cleanPieces(pieces);
-      const r = analyzeTrack(clean, S);
+      const clean = cleanPieces(pieces), clean2 = lane2?.length ? cleanPieces(lane2) : null;
+      const r = analyzeTrack(clean, S, { goal, lane2: clean2 });
       if (!r.ok && !known_issues) return `Not accepted, the test run still finds problems: ${r.problems.join(' | ')}. Fix them and test again, or explain in known_issues why they cannot be fixed.`;
-      final = { title, pieces: clean, summary, known_issues: known_issues || '', focus, report: { ok: r.ok, problems: r.problems, testRun: r.testRun, size: r.size, printing: r.printing } };
+      final = { title, pieces: clean, lane2: clean2, goal, summary, known_issues: known_issues || '', focus, report: { ok: r.ok, problems: r.problems, testRun: r.testRun, size: r.size, printing: r.printing, race: r.race, goal: r.goal } };
       emit({ type: 'final', ...final, tests });
       return 'Accepted. Finish with one short sentence to the user.';
     },
@@ -154,7 +164,7 @@ export async function designTrack({ mode, prompt, settings, apiKey, signal }, em
     fallbacks: 'default', // if the model declines, the API retries on a suitable model
     system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }],
     tools: [testTool, submitTool],
-    messages: [{ role: 'user', content: `Mode: ${mode}\nSettings: ${settingsNote(S)}\n\nRequest: ${prompt}` }],
+    messages: [{ role: 'user', content: userMessage(mode, S, prompt, goal) }],
   });
 
   for await (const stream of runner) {

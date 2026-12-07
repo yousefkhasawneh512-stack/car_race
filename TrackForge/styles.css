@@ -82,3 +82,4 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .hud small { display: block; font-weight: 400; font-size: 11px; color: var(--muted); }
 .toolbar { flex-wrap: wrap; right: 10px; max-width: max-content; }
 .stats, .hud { max-width: calc(50% - 15px); }
+.row.lanes { margin: 0 0 8px; align-items: center; }

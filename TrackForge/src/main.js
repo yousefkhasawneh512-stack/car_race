@@ -6,6 +6,7 @@ import { simulate, autoStartHeight, calibrateRoll } from './physics.js';
 import { DEFAULT_SETTINGS, SETTING_GROUPS } from './settings.js';
 import { toPrintSTL, makeZip, download } from './export.js';
 import { autoFix, robustness } from './optimize.js';
+import { parseGoal, goalText, speedText, race, checkGoal, makeDragRace, makeOvertakeRace, solveStartForSpeed, stripGoalWords, lanePitch } from './goals.js';
 
 const $ = (id) => document.getElementById(id);
 const STORE = 'trackforge.v1';
@@ -23,9 +24,16 @@ const state = {
   pieces: saved?.pieces ?? [],
   settings: { ...DEFAULT_SETTINGS, ...(saved?.settings || {}) },
   selected: -1,
+  // Races: a second lane side by side. state.pieces is always the lane being edited, state.other the other one.
+  other: saved?.other ?? null,
+  editLane: saved?.editLane ?? 1,
+  goal: saved?.goal ?? null,
 };
 let layout = null, resolved = [], autoH = null, lastSim = null;
-const save = () => localStorage.setItem(STORE, JSON.stringify({ text: state.text, pieces: state.pieces, settings: state.settings }));
+let otherLayout = null, otherResolved = [], raceInfo = null;
+const save = () => localStorage.setItem(STORE, JSON.stringify({ text: state.text, pieces: state.pieces, settings: state.settings, other: state.other, editLane: state.editLane, goal: state.goal }));
+const laneZ = (lane) => (lane - 1) * lanePitch(state.settings);
+const lanePieces = (lane) => (lane === state.editLane ? state.pieces : state.other);
 
 // ---------------- 3D scene ----------------
 const wrap = $('canvasWrap');
@@ -54,10 +62,12 @@ const grid = new THREE.GridHelper(20000, 200, 0x6e5640, 0x7a5f45); grid.position
 
 const trackGroup = new THREE.Group(); scene.add(trackGroup);
 const standGroup = new THREE.Group(); scene.add(standGroup);
+const otherGroup = new THREE.Group(), otherStands = new THREE.Group(); scene.add(otherGroup, otherStands);
 const MAT = new THREE.MeshStandardMaterial({ color: 0xff6a10, roughness: 0.42, metalness: 0.02 });
 const MAT_SEL = new THREE.MeshStandardMaterial({ color: 0xffb23f, roughness: 0.4, emissive: 0x552200 });
 const MAT_BAD = new THREE.MeshStandardMaterial({ color: 0xff3b3b, roughness: 0.42 });
 const MAT_STAND = new THREE.MeshStandardMaterial({ color: 0xbfc5cf, roughness: 0.6 });
+const MAT_OTHER = new THREE.MeshStandardMaterial({ color: 0xd8641c, roughness: 0.5 }); // the lane not being edited
 
 function geo(tris) {
   const g = new THREE.BufferGeometry();
@@ -66,10 +76,10 @@ function geo(tris) {
   return g;
 }
 
-// a plain generic 1:64 toy car (about 70 mm long)
-const car = (() => {
+// a plain generic 1:64 toy car (about 70 mm long): blue on lane 1, red on lane 2
+const makeCar = (color) => {
   const g = new THREE.Group();
-  const paint = new THREE.MeshStandardMaterial({ color: 0x1e6bff, roughness: 0.3, metalness: 0.4 });
+  const paint = new THREE.MeshStandardMaterial({ color, roughness: 0.3, metalness: 0.4 });
   const dark = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.6 });
   const glass = new THREE.MeshStandardMaterial({ color: 0x9fd4ff, roughness: 0.1, metalness: 0.3 });
   const body = new THREE.Mesh(new THREE.BoxGeometry(68, 9, 28), paint); body.position.y = 9; g.add(body);
@@ -84,7 +94,9 @@ const car = (() => {
   g.visible = false;
   scene.add(g);
   return g;
-})();
+};
+const car = makeCar(0x1e6bff), car2 = makeCar(0xe8262a);
+const carOf = (lane) => (lane === 1 ? car : car2);
 const failMark = new THREE.Mesh(new THREE.SphereGeometry(14, 20, 14), new THREE.MeshBasicMaterial({ color: 0xff3030, transparent: true, opacity: 0.8 }));
 failMark.visible = false; scene.add(failMark);
 
@@ -97,50 +109,67 @@ function resize() {
 new ResizeObserver(resize).observe(wrap);
 
 // ---------------- building ----------------
-function resolvePieces() {
-  autoH = autoStartHeight(state.pieces, state.settings, layoutTrack);
-  return state.pieces.map((p) => (p.type === 'start' && (p.params?.auto ?? true) && autoH ? { ...p, params: { ...p.params, height: autoH } } : p));
+function resolveList(list) {
+  const h = autoStartHeight(list, state.settings, layoutTrack);
+  return { h, list: list.map((p) => (p.type === 'start' && (p.params?.auto ?? true) && h ? { ...p, params: { ...p.params, height: h } } : p)) };
+}
+function resolvePieces() { const r = resolveList(state.pieces); autoH = r.h; return r.list; }
+
+// meshes and stands of one lane
+function addLane(lay, group, sgroup, mat, pickable) {
+  for (const pl of lay.placed) {
+    const m = new THREE.Mesh(geo(pl.tris), pickable && pl.index === state.selected ? MAT_SEL : mat);
+    const F = pl.frame; m.matrixAutoUpdate = false;
+    m.matrix.makeBasis(new THREE.Vector3(...F.t), new THREE.Vector3(...F.u), new THREE.Vector3(...F.s)).setPosition(...F.o);
+    m.castShadow = m.receiveShadow = true;
+    if (pickable) m.userData.index = pl.index;
+    pl.stats = triStats(pl.tris);
+    pl.fit = fitsBed(pl.stats, state.settings, pl.type);
+    group.add(m);
+    if (pl.posts.length) {
+      const pm = new THREE.Mesh(geo(postsGeometry(pl.posts)), MAT_STAND);
+      pm.matrixAutoUpdate = false; pm.matrix.copy(m.matrix); pm.castShadow = true;
+      sgroup.add(pm);
+    }
+  }
+  const standGeos = new Map();
+  for (const st of lay.stands) {
+    if (!standGeos.has(st.h)) standGeos.set(st.h, geo(buildStand(st.h, state.settings)));
+    const m = new THREE.Mesh(standGeos.get(st.h), MAT_STAND);
+    m.position.set(...st.p); m.rotation.y = st.yaw; m.castShadow = true;
+    sgroup.add(m);
+  }
 }
 
 function rebuild(fit = false) {
   save();
   stopRun();
-  trackGroup.clear(); standGroup.clear();
+  trackGroup.clear(); standGroup.clear(); otherGroup.clear(); otherStands.clear();
   failMark.visible = false;
   $('result').className = 'result';
+  otherLayout = null; raceInfo = null;
+  renderLaneBar();
   if (!state.pieces.length) { layout = null; renderList(); renderStats(); return; }
   resolved = resolvePieces();
   layout = layoutTrack(resolved, state.settings);
-  for (const pl of layout.placed) {
-    const m = new THREE.Mesh(geo(pl.tris), pl.index === state.selected ? MAT_SEL : MAT);
-    const F = pl.frame; m.matrixAutoUpdate = false;
-    m.matrix.makeBasis(new THREE.Vector3(...F.t), new THREE.Vector3(...F.u), new THREE.Vector3(...F.s)).setPosition(...F.o);
-    m.castShadow = m.receiveShadow = true;
-    m.userData.index = pl.index;
-    pl.stats = triStats(pl.tris);
-    pl.fit = fitsBed(pl.stats, state.settings, pl.type);
-    trackGroup.add(m);
-    if (pl.posts.length) {
-      const pm = new THREE.Mesh(geo(postsGeometry(pl.posts)), MAT_STAND);
-      pm.matrixAutoUpdate = false; pm.matrix.copy(m.matrix); pm.castShadow = true;
-      standGroup.add(pm);
-    }
+  addLane(layout, trackGroup, standGroup, MAT, true);
+  trackGroup.position.z = standGroup.position.z = laneZ(state.editLane);
+  if (state.other?.length) {
+    otherResolved = resolveList(state.other).list;
+    otherLayout = layoutTrack(otherResolved, state.settings);
+    addLane(otherLayout, otherGroup, otherStands, MAT_OTHER, false);
+    otherGroup.position.z = otherStands.position.z = laneZ(3 - state.editLane);
+    const lanes = state.editLane === 1 ? [resolved, otherResolved] : [otherResolved, resolved];
+    raceInfo = race(lanes, state.settings);
   }
-  const standGeos = new Map();
-  for (const st of layout.stands) {
-    if (!standGeos.has(st.h)) standGeos.set(st.h, geo(buildStand(st.h, state.settings)));
-    const m = new THREE.Mesh(standGeos.get(st.h), MAT_STAND);
-    m.position.set(...st.p); m.rotation.y = st.yaw; m.castShadow = true;
-    standGroup.add(m);
-  }
-  standGroup.visible = $('showStands').checked;
+  standGroup.visible = otherStands.visible = $('showStands').checked;
   lastSim = simulate(layout.placed, state.settings, state.settings.launchSpeed);
   renderList(); renderStats();
   if (fit) fitView();
 }
 
 function fitView() {
-  const box = new THREE.Box3().setFromObject(trackGroup);
+  const box = new THREE.Box3().setFromObject(trackGroup).union(new THREE.Box3().setFromObject(otherGroup));
   if (box.isEmpty()) return;
   const c = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3()).length();
   controls.target.copy(c);
@@ -234,7 +263,42 @@ function renderStats() {
   const sim = lastSim;
   $('stats').innerHTML = `Length <b>${(length / 1000).toFixed(2)} m</b> · Pieces <b>${layout.placed.length}</b> · Stands <b>${layout.stands.length}</b> · Plastic ≤ <b>${Math.round(grams)} g</b> (solid)` +
     (autoH ? ` · Start height <b>${autoH} mm</b>` : '') +
-    ` · Prediction: <b style="color:${sim.ok ? 'var(--good)' : 'var(--bad)'}">${sim.ok ? 'car makes it' : 'car fails'}</b>`;
+    ` · Prediction: <b style="color:${sim.ok ? 'var(--good)' : 'var(--bad)'}">${sim.ok ? 'car makes it' : 'car fails'}</b>` +
+    ` · Top speed <b>${speedText(sim.topSpeed)}</b>` + goalStats();
+}
+const mark = (ok) => `<b style="color:${ok ? 'var(--good)' : 'var(--bad)'}">${ok ? '✔' : '✖'}</b>`;
+const laneName = (n) => (n === 1 ? 'lane 1 (blue car)' : 'lane 2 (red car)');
+// Two-lane race result and the goal, if there is one
+function goalStats() {
+  let html = '';
+  if (raceInfo) {
+    const r = raceInfo, w = r.winner;
+    html += `<br>Race: <b>${w === 0 ? 'dead heat' : w > 0 ? `${laneName(w)} wins by ${r.gap.toFixed(3)} s` : 'neither car finishes'}</b> · <b>${r.leadChanges}</b> overtake${r.leadChanges === 1 ? '' : 's'}`;
+  }
+  if (state.goal) {
+    const sim1 = raceInfo ? raceInfo.sims[0] : lastSim;
+    const g = checkGoal(state.goal, sim1, raceInfo);
+    html += `<br>Goal: ${esc(goalText(state.goal))} ${mark(!g.problems.length)}` + (g.problems.length ? ` <span class="muted">${esc(g.problems.join(' '))}</span>` : '');
+  }
+  return html;
+}
+
+// ---------------- lanes ----------------
+function renderLaneBar() {
+  const bar = $('laneBar');
+  if (!state.other) {
+    bar.innerHTML = '<button id="addLane" title="Add a second lane beside this one, to race two cars side by side">➕ Second lane (race)</button>';
+    bar.querySelector('#addLane').onclick = () => { state.other = state.pieces.map((p) => ({ ...p, params: { ...p.params } })); rebuild(true); };
+    return;
+  }
+  bar.innerHTML = `<span class="muted">Editing:</span> <button data-l="1" class="${state.editLane === 1 ? 'primary' : ''}">Lane 1 🔵</button>` +
+    `<button data-l="2" class="${state.editLane === 2 ? 'primary' : ''}">Lane 2 🔴</button><button data-l="x" class="ghost" title="Remove lane 2">✕ lane 2</button>`;
+  bar.onclick = (e) => {
+    const l = e.target.dataset?.l; if (!l) return;
+    if (l === 'x') { if (state.editLane === 2) state.pieces = state.other; state.other = null; state.editLane = 1; }
+    else if (+l !== state.editLane) { [state.pieces, state.other] = [state.other, state.pieces]; state.editLane = +l; }
+    state.selected = -1; rebuild();
+  };
 }
 
 // ---------------- test run ----------------
@@ -242,25 +306,49 @@ let run = null;
 // the result message sits just below the toolbar, which wraps to more rows in a narrow window
 function placeResult() { const tb = document.querySelector('.toolbar'); $('result').style.top = `${tb.offsetTop + tb.offsetHeight + 8}px`; }
 addEventListener('resize', placeResult);
-function stopRun() { run = null; car.visible = false; $('hud').hidden = true; $('pause').disabled = $('step').disabled = true; }
+function stopRun() { run = null; car.visible = car2.visible = false; $('hud').hidden = true; $('pause').disabled = $('step').disabled = true; }
 function startRun() {
   if (!layout) return;
   const sim = simulate(layout.placed, state.settings, state.settings.launchSpeed);
   lastSim = sim; renderStats();
   failMark.visible = false;
   // simT is time inside the simulation; it moves at the chosen speed (1× = real time)
-  run = { sim, simT: 0, last: performance.now(), paused: false };
-  car.visible = true; $('hud').hidden = false;
+  const sims = { [state.editLane]: sim };
+  if (otherLayout) sims[3 - state.editLane] = simulate(otherLayout.placed, state.settings, state.settings.launchSpeed);
+  run = { sim, sims, simT: 0, last: performance.now(), paused: false };
+  car.visible = !!sims[1]; car2.visible = !!sims[2]; $('hud').hidden = false;
   $('pause').disabled = $('step').disabled = false; $('pause').textContent = '⏸';
   const r = $('result');
   placeResult();
-  if (sim.ok) {
-    r.className = 'result ok';
-    r.textContent = `✔ The car makes it to the finish in ${sim.time.toFixed(2)} s, arriving at ${sim.speed.toFixed(2)} m/s (like ${Math.round(sim.speed * 64 * 3.6)} km/h for a full-size car).`;
+  const goal = state.goal ? checkGoal(state.goal, (raceInfo ? raceInfo.sims[0] : sim), raceInfo) : null;
+  const goalLine = goal ? (goal.problems.length ? ` ✖ ${goal.problems.join(' ')}` : ` ✔ Goal met: ${goalText(state.goal)}.`) : '';
+  if (otherLayout) {
+    const ri = raceInfo, bad = [1, 2].filter((l) => !sims[l].ok);
+    r.className = `result ${bad.length || (goal && goal.problems.length) ? 'bad' : 'ok'}`;
+    r.textContent = bad.length
+      ? bad.map((l) => `✖ ${laneName(l)}, piece ${sims[l].piece + 1}: ${sims[l].why}`).join(' ')
+      : `🏁 ${ri.winner === 0 ? 'Dead heat' : `${laneName(ri.winner)[0].toUpperCase()}${laneName(ri.winner).slice(1)} wins by ${ri.gap.toFixed(3)} s`} (${ri.times.join(' s vs ')} s) with ${ri.leadChanges} overtake${ri.leadChanges === 1 ? '' : 's'}.` + goalLine;
+  } else if (sim.ok) {
+    r.className = `result ${goal?.problems.length ? 'bad' : 'ok'}`;
+    r.textContent = `✔ The car makes it to the finish in ${sim.time.toFixed(2)} s. Top speed ${speedText(sim.topSpeed)}.` + goalLine;
   } else {
     r.className = 'result bad';
     r.textContent = `✖ Piece ${sim.piece + 1} (${PIECES[state.pieces[sim.piece].type].label}): ${sim.why}`;
   }
+}
+// put one car where its simulation says at time t; returns its speed
+function placeCar(obj, sim, t, z) {
+  const F = sim.frames;
+  let i = 0;
+  while (i < F.length - 2 && F[i + 1].time < t) i++;
+  const a = F[i], b = F[Math.min(i + 1, F.length - 1)];
+  const k = b.time > a.time ? Math.min(1, Math.max(0, (t - a.time) / (b.time - a.time))) : 1;
+  obj.position.set(a.p[0] + (b.p[0] - a.p[0]) * k, a.p[1] + (b.p[1] - a.p[1]) * k, a.p[2] + (b.p[2] - a.p[2]) * k + z);
+  vT.set(...a.t).lerp(new THREE.Vector3(...b.t), k).normalize();
+  vU.set(...a.u).lerp(new THREE.Vector3(...b.u), k);
+  vS.crossVectors(vT, vU).normalize(); vU.crossVectors(vS, vT).normalize();
+  tmpM.makeBasis(vT, vU, vS); obj.quaternion.setFromRotationMatrix(tmpM);
+  return (a.v ?? 0) + ((b.v ?? 0) - (a.v ?? 0)) * k;
 }
 const tmpM = new THREE.Matrix4(), vT = new THREE.Vector3(), vU = new THREE.Vector3(), vS = new THREE.Vector3();
 function animateRun(now) {
@@ -269,66 +357,71 @@ function animateRun(now) {
   const slow = parseFloat($('slow').value);
   if (!run.paused) run.simT += Math.min(0.1, (now - run.last) / 1000) * slow;
   run.last = now;
-  const t = run.simT;
-  let i = 0;
-  while (i < F.length - 2 && F[i + 1].time < t) i++;
-  const a = F[i], b = F[Math.min(i + 1, F.length - 1)];
-  const k = b.time > a.time ? Math.min(1, Math.max(0, (t - a.time) / (b.time - a.time))) : 1;
-  const v = (a.v ?? 0) + ((b.v ?? 0) - (a.v ?? 0)) * k, shownT = Math.min(t, sim.time);
-  $('hud').innerHTML = `${shownT.toFixed(2)} s · ${v.toFixed(2)} m/s` +
-    `<small>${run.paused ? 'paused' : slow === 1 ? 'real speed' : `slow motion ${slow === 0.1 ? '⅒' : slow === 0.25 ? '¼' : '½'}×`} · ≈ ${Math.round(v * 64 * 3.6)} km/h at full size</small>`;
-  car.position.set(a.p[0] + (b.p[0] - a.p[0]) * k, a.p[1] + (b.p[1] - a.p[1]) * k, a.p[2] + (b.p[2] - a.p[2]) * k);
-  vT.set(...a.t).lerp(new THREE.Vector3(...b.t), k).normalize();
-  vU.set(...a.u).lerp(new THREE.Vector3(...b.u), k);
-  vS.crossVectors(vT, vU).normalize(); vU.crossVectors(vS, vT).normalize();
-  tmpM.makeBasis(vT, vU, vS); car.quaternion.setFromRotationMatrix(tmpM);
+  const t = run.simT, lanes = Object.keys(run.sims).map(Number);
+  const end = Math.max(...lanes.map((l) => run.sims[l].time));
+  const v = {};
+  for (const l of lanes) v[l] = placeCar(carOf(l), run.sims[l], t, laneZ(l));
+  const shownT = Math.min(t, end), kmhR = (x) => (x * 3.6).toFixed(1);
+  const mode = run.paused ? 'paused' : slow === 1 ? 'real speed' : `slow motion ${slow === 0.1 ? '⅒' : slow === 0.25 ? '¼' : '½'}×`;
+  $('hud').innerHTML = lanes.length === 1
+    ? `${shownT.toFixed(2)} s · ${v[lanes[0]].toFixed(2)} m/s<small>${mode} · ${kmhR(v[lanes[0]])} km/h real · ≈ ${Math.round(v[lanes[0]] * 64 * 3.6)} km/h at full size</small>`
+    : `${shownT.toFixed(2)} s · 🔵 ${v[1].toFixed(2)} · 🔴 ${v[2].toFixed(2)} m/s<small>${mode} · real toy speed (× 64 for the full-size look)</small>`;
   if ($('follow').checked) {
-    controls.target.lerp(car.position, 0.15);
+    controls.target.lerp(carOf(state.editLane).position, 0.15);
   }
-  if (t > sim.time + 0.05) {
-    if (!sim.ok) { failMark.position.set(...sim.at); failMark.visible = true; state.selected = sim.piece; renderList(); }
-    if (t > sim.time + 1.5) { run = null; $('pause').disabled = $('step').disabled = true; }
+  if (t > end + 0.05) {
+    if (!sim.ok) { failMark.position.set(sim.at[0], sim.at[1], sim.at[2] + laneZ(state.editLane)); failMark.visible = true; state.selected = sim.piece; renderList(); }
+    if (t > end + 1.5) { run = null; $('pause').disabled = $('step').disabled = true; }
   }
 }
 
 // ---------------- export ----------------
-const fileName = (i, type) => `${String(i + 1).padStart(2, '0')}_${PIECES[type].label.toLowerCase().replace(/\s+/g, '_')}${state.pieces[i]?.part ? '_' + state.pieces[i].part : state.pieces[i]?.range ? '_part' : ''}.stl`;
+const fileName = (i, type, list = state.pieces) => `${String(i + 1).padStart(2, '0')}_${PIECES[type].label.toLowerCase().replace(/\s+/g, '_')}${list[i]?.part ? '_' + list[i].part : list[i]?.range ? '_part' : ''}.stl`;
 function exportZip() {
   if (!layout) return;
   // pieces too big for the printer are cut into parts that clip together, each its own file
-  if (layout.placed.some((pl) => !pl.fit.ok)) $('splitBed').click();
+  if (layout.placed.some((pl) => !pl.fit.ok) || otherLayout?.placed.some((pl) => !pl.fit.ok)) $('splitBed').click();
   const S = state.settings, files = [], lines = [];
   lines.push('TrackForge print pack', '=====================', '');
   lines.push(`Track: ${state.text}`, '');
+  if (state.goal) lines.push(`Goal: ${goalText(state.goal)}`, '');
+  const lanes = otherLayout
+    ? [1, 2].map((l) => (l === state.editLane ? { l, lay: layout, res: resolved, list: state.pieces } : { l, lay: otherLayout, res: otherResolved, list: state.other }))
+    : [{ l: 0, lay: layout, res: resolved, list: state.pieces }];
+  if (otherLayout) lines.push(`Two lanes: print both. Lay lane 2 beside lane 1 (start hills level with each other), ${lanePitch(S)} mm centre to centre (${lanePitch(S) - S.trackWidth} mm gap). Files for lane 1 start with lane1_, lane 2 with lane2_.`, '');
+  for (const { l, lay, res, list } of lanes) exportLane(l ? `lane${l}_` : '', lay, res, list, files, lines);
+  lines.push('', 'Joints: each piece starts with a slot (for a real track connector) and ends with a tab that slides under the next piece or under real track.');
+  lines.push(`Track sizes used: width ${S.trackWidth} mm, floor ${S.floorThick} mm, walls ${S.wallHeight} mm high. Check them with the fit-test coupon first.`);
+  files.push({ name: 'README.txt', data: new TextEncoder().encode(lines.join('\r\n')) });
+  download(makeZip(files), 'trackforge_pieces.zip');
+}
+function exportLane(pre, layout, resolved, list, files, lines) {
+  const S = state.settings;
   lines.push('Print settings that usually work: PLA, 0.2 mm layers (0.16 mm for a smoother driving surface), 15 % infill.');
   lines.push('Print the pieces lying flat (they already sit on the bed). Loops and spirals print standing up and need slicer supports.');
-  lines.push('', 'Pieces in driving order:');
+  lines.push('', `${pre ? `Lane ${pre[4]} pieces` : 'Pieces'} in driving order:`);
   layout.placed.forEach((pl, i) => {
-    const name = fileName(i, pl.type);
+    const name = pre + fileName(i, pl.type, list);
     files.push({ name, data: toPrintSTL(pl.tris) });
     const P = pieceParams(resolved[i]);
     lines.push(`  ${name}  —  ${summary(pl.type, P)}  —  ${pl.fit.size.map((v) => Math.round(v)).join(' x ')} mm${pl.fit.ok ? '' : '  (!) larger than your bed'}`);
   });
   layout.placed.forEach((pl, i) => {
     if (!pl.posts.length) return;
-    const name = `${String(i + 1).padStart(2, '0')}_spiral_posts.stl`;
+    const name = `${pre}${String(i + 1).padStart(2, '0')}_spiral_posts.stl`;
     files.push({ name, data: toPrintSTL(buildPostBars(pl.posts)) });
     lines.push(`  ${name}  —  ${pl.posts.length} posts for the spiral; glue them upright against the outside wall of every turn (see the 3D view)`);
   });
   const counts = new Map();
   for (const st of layout.stands) counts.set(st.h, (counts.get(st.h) || 0) + 1);
   if (counts.size) {
-    lines.push('', 'Stands (raise the track; print the number shown):');
+    lines.push('', `Stands${pre ? ` for lane ${pre[4]}` : ''} (raise the track; print the number shown):`);
     for (const [h, n] of [...counts].sort((a, b) => a[0] - b[0])) {
-      const name = `stand_${h}mm.stl`;
+      const name = `${pre}stand_${h}mm.stl`;
       files.push({ name, data: toPrintSTL(buildStand(h, S)) });
       lines.push(`  ${name}  x${n}`);
     }
   }
-  lines.push('', 'Joints: each piece starts with a slot (for a real track connector) and ends with a tab that slides under the next piece or under real track.');
-  lines.push(`Track sizes used: width ${S.trackWidth} mm, floor ${S.floorThick} mm, walls ${S.wallHeight} mm high. Check them with the fit-test coupon first.`);
-  files.push({ name: 'README.txt', data: new TextEncoder().encode(lines.join('\r\n')) });
-  download(makeZip(files), 'trackforge_pieces.zip');
 }
 function exportCoupon() {
   const b = buildPiece({ type: 'straight', params: { length: 20 } }, state.settings);
@@ -496,16 +589,20 @@ function onAiEvent(ev) {
   else if (ev.type === 'test') {
     const t = ev.testRun || {};
     aiLog(`<b>Test run ${ev.n}</b> ${ev.ok ? '✔ passed' : '✖ found problems'}${ev.note ? ` — ${esc(ev.note)}` : ''}` +
-      `<br><span class="muted">${t.finished ? `finished in ${t.timeSeconds} s, top speed ${t.topSpeed} m/s` : 'car did not finish'}</span>` +
+      `<br><span class="muted">${t.finished ? `finished in ${t.timeSeconds} s, top speed ${t.topSpeed} m/s (${t.topSpeedKmhReal} km/h real)` : 'car did not finish'}${ev.race ? ` · race: ${ev.race.leadChanges} overtakes, ${esc(ev.race.winner)} wins` : ''}</span>` +
       (ev.problems?.length ? `<ul>${ev.problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>` : ''), ev.ok ? 'ok' : 'bad');
-    state.pieces = ev.pieces; state.selected = -1; rebuild(ev.n === 1); // show each version as it is tested
+    setLanes(ev.pieces, ev.lane2, ev.goal); state.selected = -1; rebuild(ev.n === 1); // show each version as it is tested
   } else if (ev.type === 'final') {
-    state.pieces = ev.pieces; state.selected = Number.isInteger(ev.focus) ? ev.focus : -1;
+    setLanes(ev.pieces, ev.lane2, ev.goal ?? state.goal); state.selected = Number.isInteger(ev.focus) ? ev.focus : -1;
     rebuild(true);
     aiLog(`<b>Done: ${esc(ev.title)}</b> (after ${ev.tests} test runs)<br>${esc(ev.summary)}` +
       (ev.known_issues ? `<br><span class="bad">Known issue: ${esc(ev.known_issues)}</span>` : ''), ev.report?.ok ? 'ok' : 'bad');
     $('desc').value = `AI design: ${ev.title}`; state.text = $('desc').value; save();
   } else if (ev.type === 'error') aiLog(esc(ev.text), 'bad');
+}
+function setLanes(lane1, lane2, goal) {
+  state.pieces = lane1; state.other = lane2?.length ? lane2 : null; state.editLane = 1;
+  if (goal !== undefined) state.goal = goal || null;
 }
 $('aiGo').onclick = aiDesign;
 $('aiStop').onclick = () => aiCtrl?.abort();
@@ -515,8 +612,51 @@ $('aiKeySave').onclick = async () => {
 };
 aiStatus();
 
-function describe(append) {
+// Goals in the description: "N overtakes" builds a two-lane race, "reach N km/h" solves the drop height.
+function describeGoal(goal) {
+  const S = state.settings, notes = [];
+  const speedNote = 'Speeds are the toy car\'s real speed; the full-size look is 64 times faster because the car is 1:64.';
+  if (goal.overtakes !== undefined) {
+    const r = makeOvertakeRace(goal.overtakes, S);
+    setLanes(r.lanes[0], r.lanes[1], { overtakes: goal.overtakes });
+    notes.push(`Two lanes side by side, ${lanePitch(S) - S.trackWidth} mm apart, with the same start height. A bump slows a car for a moment, so the bumps take turns between the lanes and the lead swaps each time: ${r.overtakes} overtake${r.overtakes === 1 ? '' : 's'} in the test race.`);
+    if (!r.ok) notes.push(r.note);
+    notes.push('Both cars are the same, so the race only works if both lanes are built the same way. Change any bump and the race is checked again.');
+    if (goal.topSpeed) notes.push('The speed goal was left out: the overtakes decide the start height here.');
+    return notes;
+  }
+  if (goal.topSpeed) {
+    const rest = parseDescription(stripGoalWords(state.text)).pieces.filter((p) => !['start', 'finish'].includes(p.type));
+    let r;
+    if (goal.dragRace || !rest.length) {
+      const d = makeDragRace(goal.topSpeed, S);
+      r = { ok: d.ok, pieces: d.lanes[0], top: d.top, height: d.height, note: d.note };
+      setLanes(d.lanes[0], goal.dragRace ? d.lanes[1] : null, { topSpeed: goal.topSpeed, ...(goal.dragRace ? { dragRace: true } : {}) });
+    } else {
+      r = solveStartForSpeed(completeTrack(rest.map(withRealSizes), []), S, goal.topSpeed);
+      setLanes(r.pieces, null, { topSpeed: goal.topSpeed });
+    }
+    notes.push(r.ok ? `The start hill is ${r.height} mm high, so the car reaches ${speedText(r.top)} at the bottom.` : (r.note || `The closest it gets is ${speedText(r.top)}.`));
+    notes.push(speedNote);
+    if (goal.dragRace) notes.push('Two identical lanes and identical cars give a dead heat. Real cars differ a little, and that decides the winner.');
+    return notes;
+  }
+  // "drag race" with no speed: two identical lanes of what was described
+  const { pieces, notes: n2 } = parseDescription(stripGoalWords(state.text));
+  const list = completeTrack(pieces.length ? pieces.map(withRealSizes) : [{ type: 'straight', params: { length: 900 } }], n2);
+  setLanes(list, list.map((p) => ({ ...p, params: { ...p.params } })), { dragRace: true });
+  return [...n2, 'Two identical lanes side by side: with identical cars it is a dead heat, so the real cars decide it.'];
+}
+
+function describe(append, then) {
   state.text = $('desc').value;
+  const goal = append ? null : parseGoal(state.text);
+  if (goal) {
+    $('notes').innerHTML = '<li>Working out the track for your goal…</li>';
+    setTimeout(() => { const notes = describeGoal(goal); state.selected = -1; $('notes').innerHTML = notes.map((n) => `<li>${esc(n)}</li>`).join(''); rebuild(true); then?.(); }, 20);
+    return;
+  }
+  if (!append) { state.other = null; state.editLane = 1; state.goal = null; }
   const { pieces, notes } = parseDescription(state.text);
   if (!pieces.length) notes.unshift('I could not find any track pieces in that description.');
   let list = append ? [...state.pieces.filter((p, i) => !(p.type === 'finish' && i === state.pieces.length - 1)), ...pieces] : pieces;
@@ -524,7 +664,7 @@ function describe(append) {
   state.pieces = list.map(withRealSizes); state.selected = -1;
   if (realCount()) notes.push(`Using your measured real piece sizes (1:1) wherever the description gave no size.`);
   $('notes').innerHTML = notes.map((n) => `<li>${n}</li>`).join('');
-  rebuild(true);
+  rebuild(true); then?.();
 }
 $('desc').value = state.text;
 $('build').onclick = () => describe(false);
@@ -553,6 +693,10 @@ $('autofix').onclick = async () => {
   if (fixCtrl) { fixCtrl.abort(); return; }
   if (!state.pieces.length) return;
   $('fixLog').innerHTML = '';
+  if (state.other) {
+    fixLog('Auto-fix works on one-lane tracks. In a race, changing one lane changes who wins, so edit the bumps yourself (the race is re-checked after every change) or describe the goal again, for example “a race with 3 overtakes”.', 'bad');
+    return;
+  }
   if (state.pieces.some((p) => p.range || p.part)) {
     fixLog('Auto-fix works on the whole track, before it is cut into parts. Build the track again, run Auto-fix, then split it (downloads are split automatically anyway).', 'bad');
     return;
@@ -580,16 +724,17 @@ $('robust').onclick = () => {
   $('fixLog').innerHTML = '';
   showRobust(robustness(state.pieces, state.settings));
 };
+const splitList = (list, res) => splitForBed(list.map((p, i) => (p.type === 'start' ? { ...p, params: { ...pieceParams(res[i] || p), auto: false } } : p)), state.settings);
 $('splitBed').onclick = () => {
   if (!state.pieces.length) return;
-  const baked = state.pieces.map((p, i) => (p.type === 'start' ? { ...p, params: { ...pieceParams(resolved[i] || p), auto: false } } : p));
-  state.pieces = splitForBed(baked, state.settings); state.selected = -1; rebuild(); };
-$('clear').onclick = () => { state.pieces = []; state.selected = -1; $('notes').innerHTML = ''; rebuild(); };
+  if (state.other?.length) state.other = splitList(state.other, otherResolved);
+  state.pieces = splitList(state.pieces, resolved); state.selected = -1; rebuild(); };
+$('clear').onclick = () => { state.pieces = []; state.other = null; state.editLane = 1; state.goal = null; state.selected = -1; $('notes').innerHTML = ''; rebuild(); };
 $('run').onclick = startRun;
 $('pause').onclick = () => { if (!run) return; run.paused = !run.paused; $('pause').textContent = run.paused ? '▶' : '⏸'; };
 $('step').onclick = () => { if (!run) return; run.paused = true; $('pause').textContent = '▶'; run.simT += 0.01; };
 $('fit').onclick = fitView;
-$('showStands').onchange = () => (standGroup.visible = $('showStands').checked);
+$('showStands').onchange = () => (standGroup.visible = otherStands.visible = $('showStands').checked);
 $('exportZip').onclick = exportZip;
 $('coupon').onclick = exportCoupon;
 $('connector').onclick = exportConnectors;
@@ -609,7 +754,8 @@ renderer.domElement.addEventListener('pointerup', (e) => {
 renderSettings();
 resize();
 const qs = new URLSearchParams(location.search);
-if (qs.has('example')) { $('desc').value = EXAMPLES[+qs.get('example')] || EXAMPLES[0]; describe(false); if (qs.has('split')) $('splitBed').click(); if (qs.has('run')) startRun(); }
+if (qs.has('desc')) { $('desc').value = qs.get('desc'); describe(false, () => qs.has('run') && startRun()); }
+else if (qs.has('example')) { $('desc').value = EXAMPLES[+qs.get('example')] || EXAMPLES[0]; describe(false); if (qs.has('split')) $('splitBed').click(); if (qs.has('run')) startRun(); }
 else if (state.pieces.length) rebuild(true); else describe(false);
 renderer.setAnimationLoop((now) => { animateRun(now); controls.update(); renderer.render(scene, camera); });
-window.trackforge = { state, get layout() { return layout; }, startRun, exportZip };
+window.trackforge = { state, get layout() { return layout; }, get race() { return raceInfo; }, startRun, exportZip };
