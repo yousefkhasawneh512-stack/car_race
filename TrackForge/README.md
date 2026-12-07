@@ -11,8 +11,8 @@ Double-click **Start TrackForge.cmd**, or run:
 node server.js
 ```
 
-and open http://localhost:5178. It needs Node.js; `three` is installed with
-`npm install` the first time.
+and open http://localhost:5178. It needs Node.js; `three` and the Anthropic SDK are
+installed with `npm install` the first time.
 
 ## How to use it
 
@@ -23,13 +23,38 @@ and open http://localhost:5178. It needs Node.js; `three` is installed with
    "3 bumps"). Sizes can be mm, cm, m or inches; a plain number means cm.
 2. **Edit the pieces** in the list — click a piece to change its numbers,
    reorder or delete it, or click it in the 3D view.
-3. **Test run** — a toy car drives the track using real gravity. It tells you if
-   the car falls off a loop, runs out of speed or misses a jump. If you don't
+3. **Test run** — a toy car drives the track with gravity, rolling resistance,
+   wall rubbing and air drag. It tells you if the car falls off a loop, runs
+   out of speed, tips over in a curve, misses a jump or lands too hard, and
+   whether parts of the track hit each other. If you don't
    give the start height, it picks the lowest one that works, plus 20 %.
 4. **Split to fit my printer** — cuts any piece that is too big for your bed
    into parts that join together (a jump becomes a kicker + a landing ramp).
 5. **Download all pieces** — a zip of STL files in driving order, stands for
    raised track, spiral posts and a README with print notes.
+
+## AI designer
+
+Pick what you want in the **AI designer** box:
+
+- **Custom track**: describe your own idea ("a fast desk track with two loops
+  and a jump that fits in 1.5 m × 60 cm").
+- **Based on something real**: a race circuit, a road, a roller coaster or a
+  place. It keeps the order and direction of the corners at a size that fits,
+  and says what it simplified. It won't copy a store-bought toy set; it makes an
+  original track with similar features instead.
+- **One special track piece**: it builds the piece and proves it works between
+  a start hill and a finish.
+
+The AI (Claude) designs the track, then test-runs it with the same physics as
+the ▶ Test run button. It reads every problem, fixes the design and tests again.
+It only hands it over once a test run passes, or it tells you plainly what
+could not be fixed. Each test shows up in the list as it happens.
+
+It needs an Anthropic API key (console.anthropic.com): paste it under
+**AI designer → API key**. The key is saved only on this computer in
+`anthropic_key.txt` and is never sent to the browser. Each design uses some API
+credit.
 
 ## Fitting real track — measure first
 
@@ -62,8 +87,10 @@ sizes you measure.
 
 ## Good to know
 
-- Physics losses (rolling, wall rub) are estimates. If your real car stops
-  sooner than the test run says, raise them in Settings.
+- Rolling loss depends on your car. To match it, use **Settings → Calibrate
+  with my car**: prop a straight piece up H mm, let the car roll down, measure
+  how far it rolls on the flat (D), and enter the numbers. The rolling loss is
+  then worked out from your car. Wall rub and drag are still estimates.
 - Loops and the steep top of the start hill print standing up and need slicer
   supports. Typical settings: PLA, 0.2 mm layers, 15 % infill.
 - Not affiliated with Mattel. Hot Wheels® is a trademark of Mattel.
@@ -73,5 +100,7 @@ sizes you measure.
 - `src/parser.js` — words → pieces
 - `src/geometry.js` — piece shapes, joints, splitting, stands
 - `src/physics.js` — test-run simulation and automatic start height
+- `src/analyze.js` — full check of a track: test run, collisions, near-misses
+- `src/ai.js` — AI designer (runs in `server.js`, never in the browser)
 - `src/export.js` — STL and zip writers
 - `src/main.js` — 3D view and UI (three.js)
