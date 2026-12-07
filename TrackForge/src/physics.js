@@ -7,12 +7,60 @@
 //  - air drag ½·ρ·Cd·A·v² using your car's weight and size,
 //  - loops/crests: the car leaves the track when the floor would have to pull,
 //  - flat curves: the car tips over the wall when sideways/down force is too big,
-//  - jumps: real projectile flight, landing keeps the speed along the landing slope.
+//  - jumps: real projectile flight; on landing the speed along the track is kept and the
+//    speed into the track bounces back × restitution (measure it with the drop test),
+//  - spinning up the wheels: kinetic energy ½·(m + I/r²)·v², wheels as solid discs,
+//  - joints: a step of height h hit by a wheel of radius r keeps (1 − h/r) of the speed
+//    (angular momentum about the step edge); steps up and down average to h/r of the energy,
+//  - track flex: each span between supports bends like a beam (E·I of the U profile);
+//    the plastic's internal damping takes π·η·½·F·δ of energy per span.
 // Numbers that are estimates are labelled in Settings.
 import { sub, dot, len, mul, add, norm } from './geometry.js';
 
 const g = 9810; // mm/s²
 const RHO = 1.2; // kg/m³, air at about 20 °C
+
+// Bending stiffness E·I (N·mm²) and weight per mm (N/mm) of the U-shaped track profile.
+export function trackBeam(S) {
+  const W = S.trackWidth, tf = S.floorThick, tw = S.wallThick, hw = S.wallHeight;
+  const A1 = W * tf, y1 = tf / 2, I1 = (W * tf ** 3) / 12;
+  const A2 = 2 * tw * hw, y2 = tf + hw / 2, I2 = (2 * tw * hw ** 3) / 12;
+  const A = A1 + A2, yc = (A1 * y1 + A2 * y2) / A;
+  const I = I1 + A1 * (y1 - yc) ** 2 + I2 + A2 * (y2 - yc) ** 2;
+  return { EI: (S.plaModulus ?? 3400) * I, w: (A * (S.plaDensity ?? 1.24) / 1000) * 9.81 / 1000 };
+}
+
+// Spans of raised track between two supports (a stand, the table, or a self-supporting
+// piece: loop ring, spiral with posts, stunt-ramp base) and how far each one sags.
+export function trackSag(placed, S) {
+  const { EI, w } = trackBeam(S);
+  const F = ((S.carMass ?? 35) / 1000) * 9.81; // N
+  const rigid = new Set(['loop', 'spiral', 'kicker']);
+  // supports along the track, in driving order: stands, track on the table, self-supporting pieces
+  const marks = [];
+  for (const pl of placed) {
+    for (const s0 of pl.standS || []) marks.push({ s0, piece: pl.index });
+    for (const q of pl.drive) {
+      if (q.air) { marks.push({ s0: q.s0 - 1e-6, air: true }); continue; }
+      const onTable = q.p[1] - S.floorThick < 12;
+      if (onTable || rigid.has(pl.type)) marks.push({ s0: q.s0, onTable, piece: pl.index });
+    }
+  }
+  marks.sort((a, b) => a.s0 - b.s0);
+  const spans = [];
+  let last = null;
+  for (const m of marks) {
+    if (m.air) { last = null; continue; } // no beam across a jump gap
+    // both ends on the table: it lies on the table
+    if (last && m.s0 - last.s0 > 1 && !(m.onTable && last.onTable)) {
+      const L = m.s0 - last.s0;
+      const dCar = (F * L ** 3) / (48 * EI), dSelf = (5 * w * L ** 4) / (384 * EI);
+      spans.push({ s0: last.s0, s1: m.s0, L, dCar, dSelf, sag: dCar + dSelf, piece: m.piece });
+    }
+    last = m;
+  }
+  return spans;
+}
 
 export function simulate(placed, S, startSpeed = 0) {
   const pts = [];
@@ -24,10 +72,19 @@ export function simulate(placed, S, startSpeed = 0) {
   // air drag per unit mass, in 1/mm (a = cDrag · v²)
   const cDrag = (0.5 * RHO * (S.carCd ?? 0.4) * ((S.carArea ?? 5) / 1e4)) / ((S.carMass ?? 35) / 1000) / 1000;
   const frames = [], entry = [], events = [];
+  const mass = (S.carMass ?? 35) / 1000;                          // kg
+  const k = (S.carMass ?? 35) / ((S.carMass ?? 35) + 0.5 * (S.wheelMass ?? 1)); // share of energy that moves the car (rest spins the wheels)
+  const jointKeep = 1 - Math.min(0.5, (S.jointStep ?? 0.1) / ((S.wheelDia ?? 10) / 2)); // energy kept per joint
+  const e = Math.min(0.95, Math.max(0, S.restitution ?? 0.3));
+  const sag = trackSag(placed, S), eta = S.plaLossFactor ?? 0.02;
+  const Fcar = mass * 9.81;
+  let sagIdx = 0, sagLossJ = 0, joints = 0, jointLossJ = 0, maxBounce = 0;
   let v2 = (startSpeed * 1000) ** 2, time = 0, minTopMargin = Infinity, maxV = 0, maxTip = 0, maxTipPiece = -1, air = 0;
-  const stats = () => ({ entrySpeeds: entry.map((v) => +(v ?? 0).toFixed(2)), topSpeed: +(maxV / 1000).toFixed(2), maxTipRatio: +maxTip.toFixed(2), maxTipPiece, airTime: +air.toFixed(2), events });
+  const stats = () => ({ entrySpeeds: entry.map((v) => +(v ?? 0).toFixed(2)), topSpeed: +(maxV / 1000).toFixed(2), maxTipRatio: +maxTip.toFixed(2), maxTipPiece, airTime: +air.toFixed(2), events,
+    joints, jointLossMJ: +(jointLossJ * 1000).toFixed(3), sagLossMJ: +(sagLossJ * 1000).toFixed(4), maxBounceMm: +maxBounce.toFixed(1), spans: sag });
+  const ke = (vv2) => 0.5 * mass * (vv2 / 1e6) / k; // J, wheels included
   const fail = (i, why) => ({ ok: false, why, at: pts[i].p, piece: pts[i].piece, frames, time, speed: Math.sqrt(Math.max(v2, 0)) / 1000, minTopMargin, ...stats() });
-  frames.push({ p: pts[0].p, t: pts[0].t, u: pts[0].u, time });
+  frames.push({ p: pts[0].p, t: pts[0].t, u: pts[0].u, time, v: Math.sqrt(v2) / 1000 });
   entry[pts[0].piece] = Math.sqrt(v2) / 1000;
   if (v2 <= 0 && pts.length > 1 && pts[1].p[1] >= pts[0].p[1] - 0.01) {
     return fail(0, 'The car has no speed at the start. Begin with a start hill, or set a launcher speed.');
@@ -68,21 +125,49 @@ export function simulate(placed, S, startSpeed = 0) {
       for (let k = 1; k <= steps; k++) {
         const tt = (tau * k) / steps;
         const p = add(add(a.p, mul(hd, vh * tt)), [0, vy * tt - 0.5 * g * tt * tt, 0]);
-        frames.push({ p, t: norm(add(mul(hd, vh), [0, vy - g * tt, 0])), u: [0, 1, 0], time: time + tt });
+        frames.push({ p, t: norm(add(mul(hd, vh), [0, vy - g * tt, 0])), u: [0, 1, 0], time: time + tt, v: Math.hypot(vh, vy - g * tt) / 1000 });
       }
       time += tau; air += tau;
       const L = pts[landed];
       for (let j = i + 1; j <= landed; j++) if (entry[pts[j].piece] === undefined) entry[pts[j].piece] = v / 1000;
       const vImp = add(mul(hd, vh), [0, vy - g * tau, 0]);
-      const along = dot(vImp, L.t);
-      const vAfter = Math.max(0, along) * (S.landingKeep ?? 0.85);
-      if (dot(vImp, L.u) < -2500) events.push({ piece: L.piece, note: `hard landing (${(-dot(vImp, L.u) / 1000).toFixed(1)} m/s down) — the car may bounce or flip` });
-      v2 = vAfter * vAfter;
+      const vt = Math.max(0, dot(vImp, L.t)), vn = Math.max(0, -dot(vImp, L.u));
+      if (vn > 2500) events.push({ piece: L.piece, note: `hard landing (${(vn / 1000).toFixed(1)} m/s down) — the car may flip`, serious: true });
+      v2 = vt * vt;
+      // bounces: each hop leaves with e × the speed it came down with, until the car settles
+      const gn = g * Math.max(0.2, L.u[1]);
+      let hopT = vn * e > 50 ? (2 * vn * e) / gn / (1 - e) : 0;
+      const hopH = (vn * e) ** 2 / (2 * gn);
       i = landed - 1;
+      // the car skims along the track while hopping: gravity along the track, no rolling losses.
+      // Bouncing above the side wall only matters if the track turns away under the car meanwhile.
+      const firstHop = (2 * vn * e) / gn;
+      let hopped = 0, turnsUnder = false;
+      while (hopT > 0 && i < pts.length - 2 && !pts[i + 1].air) {
+        const A = pts[i], B = pts[i + 1], ds = len(sub(B.p, A.p));
+        const dt = ds / Math.max(Math.sqrt(v2), 1);
+        v2 = Math.max(1, v2 - 2 * g * (B.p[1] - A.p[1]));
+        hopT -= dt; time += dt; air += dt; hopped += dt; i++;
+        if (hopped < firstHop && dot(B.t, L.t) < Math.cos((5 * Math.PI) / 180)) turnsUnder = true;
+        frames.push({ p: B.p, t: B.t, u: B.u, time, v: Math.sqrt(v2) / 1000 });
+      }
+      if (hopH > 1) {
+        maxBounce = Math.max(maxBounce, hopH);
+        const out = hopH > S.wallHeight && turnsUnder;
+        events.push({ piece: L.piece, serious: out, note: `bounces ${hopH.toFixed(0)} mm high on landing` +
+          (out ? ` while the track turns under it — higher than the ${S.wallHeight} mm side wall, so it can fly out. Land on a straight, or lower the jump speed` : '') });
+      }
       continue;
     }
     const d = sub(b.p, a.p), ds = len(d);
     if (ds < 1e-6) continue;
+    if (b.piece !== a.piece) { // a joint: the wheels bump over the small step between two pieces
+      const before = v2; v2 *= jointKeep; joints++; jointLossJ += ke(before) - ke(v2);
+    }
+    while (sagIdx < sag.length && (sag[sagIdx].s0 + sag[sagIdx].s1) / 2 <= (b.s0 ?? -1)) { // the car crosses the middle of a sagging span
+      const lossJ = Math.PI * eta * 0.5 * Fcar * (sag[sagIdx].dCar / 1000);
+      sagLossJ += lossJ; v2 = Math.max(0, v2 - (lossJ / ke(1)) ); sagIdx++;
+    }
     const kappa = mul(sub(b.t, a.t), 1 / ds);
     const u = norm(add(a.u, b.u)), s = norm(add(a.s, b.s));
     const an = g * u[1] + v2 * dot(kappa, u);   // floor push needed per unit mass
@@ -90,7 +175,7 @@ export function simulate(placed, S, startSpeed = 0) {
     if (u[1] < -0.3) minTopMargin = Math.min(minTopMargin, an / g);
     if (an < -0.02 * g && u[1] >= 0.3) { // short hop over a crest
       v2 -= 2 * g * (b.p[1] - a.p[1]); air += ds / Math.sqrt(Math.max(v2, 1));
-      time += ds / Math.sqrt(Math.max(v2, 1)); frames.push({ p: b.p, t: b.t, u: b.u, time }); continue;
+      time += ds / Math.sqrt(Math.max(v2, 1)); frames.push({ p: b.p, t: b.t, u: b.u, time, v: Math.sqrt(Math.max(v2, 0)) / 1000 }); continue;
     }
     if (an < -0.02 * g && u[1] < 0.3) return fail(i, 'The car falls off here: not enough speed for this loop. Make the start higher or the loop smaller.');
     if (an > 0.2 * g) {
@@ -99,12 +184,12 @@ export function simulate(placed, S, startSpeed = 0) {
       if (tip > tipLimit) return fail(i, 'The car tips over the side wall in this curve: too fast for this radius. Add banking, make the radius bigger or lower the start.');
     }
     const loss = 2 * (S.rollLoss * Math.max(an, 0) + S.wallLoss * Math.abs(al) + cDrag * v2) * ds;
-    const v2n = v2 - 2 * g * (b.p[1] - a.p[1]) - loss;
+    const v2n = v2 - k * (2 * g * (b.p[1] - a.p[1]) + loss);
     if (v2n <= 0) return fail(i, 'The car runs out of speed here and rolls back. Make the start higher.');
     time += ds / ((Math.sqrt(v2) + Math.sqrt(v2n)) / 2);
     v2 = v2n;
     maxV = Math.max(maxV, Math.sqrt(v2));
-    frames.push({ p: b.p, t: b.t, u: b.u, time });
+    frames.push({ p: b.p, t: b.t, u: b.u, time, v: Math.sqrt(v2) / 1000 });
   }
   return { ok: true, frames, time, speed: Math.sqrt(v2) / 1000, minTopMargin, ...stats() };
 }

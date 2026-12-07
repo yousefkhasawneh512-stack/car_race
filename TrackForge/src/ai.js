@@ -35,8 +35,8 @@ ${catalog()}
 
 Your method:
 1. Read the request and plan a layout.
-2. Call test_track with the full piece list. It builds the track, test-runs the car with real physics (gravity, rolling resistance, wall rubbing, air drag, loops, tip-over in curves, jump flights) and checks for parts of the track hitting each other.
-3. Read every problem and the speeds, change the design to fix them, and test again. Typical fixes: bank or widen curves where the car tips; more start height (or auto) where it runs out of speed; smaller loops or more speed for loops; flatter kickers or longer landings for jumps; move or reroute pieces that collide.
+2. Call test_track with the full piece list. It builds the track, test-runs the car with real physics (gravity, rolling resistance, wall rubbing, air drag, the energy to spin up the wheels, a small loss at every joint between pieces, loops, tip-over in curves, jump flights with bounces on landing) and checks for parts of the track hitting each other and for track that sags too much between its supports.
+3. Read every problem and the speeds, change the design to fix them, and test again. Typical fixes: bank or widen curves where the car tips; more start height (or auto) where it runs out of speed; smaller loops or more speed for loops; flatter kickers or longer landings for jumps (a bounce higher than the side wall can throw the car out); move or reroute pieces that collide; track that sags is usually raised track passing over other track where no stand fits, so reroute it or shorten that stretch. Every joint costs a little speed, so fewer, longer pieces are slightly faster. "notes" in the report are information, not problems.
 4. Keep going until test_track reports ok with no problems, then call submit_design with that exact piece list. If something the user insisted on cannot work, get as close as you can and say so honestly in submit_design.
 Keep what the user asked for; do not silently drop features. Prefer designs that fit the space the user mentions.
 

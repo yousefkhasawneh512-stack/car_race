@@ -57,7 +57,9 @@ export function analyzeTrack(pieces, S) {
   const problems = [];
   if (!sim.ok) problems.push(`Test run failed at piece ${sim.piece} (${resolved[sim.piece]?.type}): ${sim.why}`);
   for (const c of collisions) problems.push(`Pieces ${c.pieces[0]} and ${c.pieces[1]} hit each other near x=${c.at[0]} z=${c.at[2]} mm (height difference ${c.gapHeight} mm; the car needs about ${32 + S.floorThick + S.wallHeight} mm).`);
-  for (const e of sim.events || []) problems.push(`Piece ${e.piece}: ${e.note}`);
+  for (const e of sim.events || []) if (e.serious) problems.push(`Piece ${e.piece}: ${e.note}`);
+  const sagging = (sim.spans || []).filter((sp) => sp.sag > sp.L / 250);
+  for (const sp of sagging) problems.push(`Piece ${sp.piece}: the track sags ${sp.sag.toFixed(1)} mm under the car between supports ${Math.round(sp.L)} mm apart (the usual limit is 1/250 of the gap, ${(sp.L / 250).toFixed(1)} mm). Move it so a stand fits underneath (no track below), shorten the gap or make the floor thicker.`);
   if (sim.ok && sim.speed < 0.3) problems.push(`The car only just reaches the finish (${sim.speed.toFixed(2)} m/s); small real-world differences could stop it.`);
   if (sim.ok && sim.maxTipRatio > 0.85 * (S.tipRatio ?? 1.75)) problems.push(`Piece ${sim.maxTipPiece}: the car is close to tipping over the wall (ratio ${sim.maxTipRatio} of ${S.tipRatio ?? 1.75}).`);
   if (sim.ok && sim.minTopMargin < 0.25) problems.push(`A loop is only just made (floor force at the top ${sim.minTopMargin.toFixed(2)} g); aim for at least 0.25 g.`);
@@ -68,6 +70,9 @@ export function analyzeTrack(pieces, S) {
       finished: sim.ok, timeSeconds: +sim.time.toFixed(2), finishSpeed: +sim.speed.toFixed(2), topSpeed: sim.topSpeed,
       airTimeSeconds: sim.airTime, loopTopForceG: Number.isFinite(sim.minTopMargin) ? +sim.minTopMargin.toFixed(2) : null,
       worstTipRatio: sim.maxTipRatio, speedEnteringEachPiece: sim.entrySpeeds,
+      joints: sim.joints, energyLostAtJointsMJ: sim.jointLossMJ, energyLostToTrackFlexMJ: sim.sagLossMJ,
+      worstSagMm: (sim.spans || []).length ? +Math.max(...sim.spans.map((sp) => sp.sag)).toFixed(2) : 0,
+      highestBounceMm: sim.maxBounceMm, notes: (sim.events || []).filter((e) => !e.serious).map((e) => `Piece ${e.piece}: ${e.note}`),
     },
     autoStartHeight: autoHeight,
     size: { lengthOfTrack: Math.round(length), footprintX: Math.round(mx[0] - mn[0]), footprintZ: Math.round(mx[2] - mn[2]), height: Math.round(mx[1] - mn[1] + S.floorThick) },

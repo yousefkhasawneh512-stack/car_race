@@ -71,12 +71,15 @@
       <div class="toolbar">
         <button id="run" class="primary">▶ Test run</button>
         <label><input type="checkbox" id="follow" /> Follow car</label>
-        <label>Speed <select id="slow"><option value="1">1×</option><option value="0.5">½×</option><option value="0.25" selected>¼×</option></select></label>
+        <label>Speed <select id="slow"><option value="1">1× real speed</option><option value="0.5">½× slow motion</option><option value="0.25" selected>¼× slow motion</option><option value="0.1">⅒× super slow</option></select></label>
+        <button id="pause" disabled title="Pause / resume the test run">⏸</button>
+        <button id="step" disabled title="Pause and move forward 1/100 of a second">⏭ 1/100 s</button>
         <label><input type="checkbox" id="showStands" checked /> Stands</label>
         <button id="fit">Fit view</button>
       </div>
       <div id="result" class="result"></div>
       <div class="stats" id="stats"></div>
+      <div class="hud" id="hud" hidden></div>
     </section>
 
     <aside class="right">

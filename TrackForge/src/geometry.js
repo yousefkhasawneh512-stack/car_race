@@ -398,20 +398,29 @@ function findStands(placed, S) {
   let run = 0;
   all.forEach((q, i) => { if (i) run += len(sub(q.p, all[i - 1].p)); q.s0 = run; });
   const stands = [];
-  let acc = 0;
+
+  const STEP = 110; // mm between stands
+  let nextS = STEP;  // where along the track the next stand should go
   for (const pl of placed) {
-    if (pl.noStands) { acc = 0; continue; }
+    pl.standS = [];
+    const endS = pl.drive[pl.drive.length - 1].s0;
+    if (pl.noStands) { nextS = endS + STEP; continue; }
     for (let i = 1; i < pl.drive.length; i++) {
       const a = pl.drive[i - 1], q = pl.drive[i];
-      acc += len(sub(q.p, a.p));
-      if (acc < 110 || q.air) continue;
-      if (q.u[1] < 0.6) continue;
-      const bottom = q.p[1] - S.floorThick;
-      if (bottom < 12) continue;
-      const blocked = all.some((o) => Math.abs(o.s0 - q.s0) > 250 && o.p[1] < q.p[1] - 8 && Math.hypot(o.p[0] - q.p[0], o.p[2] - q.p[2]) < S.trackWidth + 12);
-      if (blocked) continue;
-      acc = 0;
-      stands.push({ p: [q.p[0], 0, q.p[2]], yaw: Math.atan2(-q.t[2], q.t[0]), h: Math.ceil(bottom / 2) * 2 });
+      const seg = q.s0 - a.s0;
+      if (q.air || seg <= 0) continue;
+      // long straight sections have few points, so stands are placed along the segment
+      while (nextS <= q.s0) {
+        const s0 = Math.max(nextS, a.s0), f = (s0 - a.s0) / seg;
+        const p = add(a.p, mul(sub(q.p, a.p), f)), bottom = p[1] - S.floorThick;
+        const ok = q.u[1] >= 0.6 && bottom >= 12 &&
+          !all.some((o) => Math.abs(o.s0 - s0) > 250 && o.p[1] < p[1] - 8 && Math.hypot(o.p[0] - p[0], o.p[2] - p[2]) < S.trackWidth + 12);
+        if (ok) {
+          stands.push({ p: [p[0], 0, p[2]], yaw: Math.atan2(-q.t[2], q.t[0]), h: Math.ceil(bottom / 2) * 2, s0 });
+          pl.standS.push(s0);
+          nextS = s0 + STEP;
+        } else nextS = s0 + 10; // no room here (low, steep or track below): try a little further on
+      }
     }
   }
   return stands;

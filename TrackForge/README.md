@@ -24,9 +24,14 @@ installed with `npm install` the first time.
 2. **Edit the pieces** in the list — click a piece to change its numbers,
    reorder or delete it, or click it in the 3D view.
 3. **Test run** — a toy car drives the track with gravity, rolling resistance,
-   wall rubbing and air drag. It tells you if the car falls off a loop, runs
-   out of speed, tips over in a curve, misses a jump or lands too hard, and
-   whether parts of the track hit each other. If you don't
+   wall rubbing, air drag, the energy it takes to spin up the wheels, a small
+   bump at every joint, and bounces when it lands a jump. It also works out how
+   much the printed track bends under the car between its supports. It tells
+   you if the car falls off a loop, runs out of speed, tips over in a curve,
+   misses a jump, bounces out or lands too hard, whether the track sags too much,
+   and whether parts of the track hit each other. Watch it at **1× (real
+   speed)** or in slow motion (½×, ¼×, ⅒×), pause it, or step forward 1/100 s
+   at a time; the time and speed show live in the corner. If you don't
    give the start height, it picks the lowest one that works, plus 20 %.
 4. **Split to fit my printer** — cuts any piece that is too big for your bed
    into parts that join together (a jump becomes a kicker + a landing ramp).
@@ -91,6 +96,15 @@ sizes you measure.
   with my car**: prop a straight piece up H mm, let the car roll down, measure
   how far it rolls on the flat (D), and enter the numbers. The rolling loss is
   then worked out from your car. Wall rub and drag are still estimates.
+- **Drop test** (Settings): drop your car from H mm onto a printed piece and see
+  how high it bounces (B). The landing bounce is set to √(B ÷ H).
+- Measure and enter your car's wheel diameter and the step you feel at a joint.
+  Filament stiffness comes from your filament's data sheet (default: PolyLite
+  PLA, about 3,400 MPa). Track sag uses a beam resting on two supports and the
+  usual engineering limit of 1/250 of the gap; the speed lost to the plastic
+  bending is tiny and is shown in the AI's test report.
+- No simulator includes every law of physics. These are the effects that matter
+  for a toy car on plastic track.
 - Loops and the steep top of the start hill print standing up and need slicer
   supports. Typical settings: PLA, 0.2 mm layers, 15 % infill.
 - Not affiliated with Mattel. Hot Wheels® is a trademark of Mattel.

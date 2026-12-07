@@ -238,15 +238,21 @@ function renderStats() {
 
 // ---------------- test run ----------------
 let run = null;
-function stopRun() { run = null; car.visible = false; }
+// the result message sits just below the toolbar, which wraps to more rows in a narrow window
+function placeResult() { const tb = document.querySelector('.toolbar'); $('result').style.top = `${tb.offsetTop + tb.offsetHeight + 8}px`; }
+addEventListener('resize', placeResult);
+function stopRun() { run = null; car.visible = false; $('hud').hidden = true; $('pause').disabled = $('step').disabled = true; }
 function startRun() {
   if (!layout) return;
   const sim = simulate(layout.placed, state.settings, state.settings.launchSpeed);
   lastSim = sim; renderStats();
   failMark.visible = false;
-  run = { sim, t0: performance.now(), slow: parseFloat($('slow').value) };
-  car.visible = true;
+  // simT is time inside the simulation; it moves at the chosen speed (1× = real time)
+  run = { sim, simT: 0, last: performance.now(), paused: false };
+  car.visible = true; $('hud').hidden = false;
+  $('pause').disabled = $('step').disabled = false; $('pause').textContent = '⏸';
   const r = $('result');
+  placeResult();
   if (sim.ok) {
     r.className = 'result ok';
     r.textContent = `✔ The car makes it to the finish in ${sim.time.toFixed(2)} s, arriving at ${sim.speed.toFixed(2)} m/s (like ${Math.round(sim.speed * 64 * 3.6)} km/h for a full-size car).`;
@@ -259,11 +265,17 @@ const tmpM = new THREE.Matrix4(), vT = new THREE.Vector3(), vU = new THREE.Vecto
 function animateRun(now) {
   if (!run) return;
   const { sim } = run, F = sim.frames;
-  const t = ((now - run.t0) / 1000) * run.slow;
+  const slow = parseFloat($('slow').value);
+  if (!run.paused) run.simT += Math.min(0.1, (now - run.last) / 1000) * slow;
+  run.last = now;
+  const t = run.simT;
   let i = 0;
   while (i < F.length - 2 && F[i + 1].time < t) i++;
   const a = F[i], b = F[Math.min(i + 1, F.length - 1)];
   const k = b.time > a.time ? Math.min(1, Math.max(0, (t - a.time) / (b.time - a.time))) : 1;
+  const v = (a.v ?? 0) + ((b.v ?? 0) - (a.v ?? 0)) * k, shownT = Math.min(t, sim.time);
+  $('hud').innerHTML = `${shownT.toFixed(2)} s · ${v.toFixed(2)} m/s` +
+    `<small>${run.paused ? 'paused' : slow === 1 ? 'real speed' : `slow motion ${slow === 0.1 ? '⅒' : slow === 0.25 ? '¼' : '½'}×`} · ≈ ${Math.round(v * 64 * 3.6)} km/h at full size</small>`;
   car.position.set(a.p[0] + (b.p[0] - a.p[0]) * k, a.p[1] + (b.p[1] - a.p[1]) * k, a.p[2] + (b.p[2] - a.p[2]) * k);
   vT.set(...a.t).lerp(new THREE.Vector3(...b.t), k).normalize();
   vU.set(...a.u).lerp(new THREE.Vector3(...b.u), k);
@@ -274,7 +286,7 @@ function animateRun(now) {
   }
   if (t > sim.time + 0.05) {
     if (!sim.ok) { failMark.position.set(...sim.at); failMark.visible = true; state.selected = sim.piece; renderList(); }
-    if (t > sim.time + 1.5) run = null;
+    if (t > sim.time + 1.5) { run = null; $('pause').disabled = $('step').disabled = true; }
   }
 }
 
@@ -338,7 +350,7 @@ function renderSettings() {
         inp.value = state.settings[key];
       } else { inp = document.createElement('input'); inp.type = 'number'; inp.step = 'any'; inp.value = state.settings[key]; }
       inp.onchange = () => {
-        state.settings[key] = unit === 'end' ? inp.value : parseFloat(inp.value) || DEFAULT_SETTINGS[key];
+        state.settings[key] = unit === 'end' ? inp.value : (Number.isFinite(parseFloat(inp.value)) ? parseFloat(inp.value) : DEFAULT_SETTINGS[key]);
         rebuild();
       };
       box.append(lab, inp);
@@ -360,6 +372,21 @@ function renderSettings() {
     state.settings.rollLoss = +mu.toFixed(4);
     renderSettings(); rebuild();
     $('calOut').textContent = `Rolling loss set to ${mu.toFixed(4)} from your car.`;
+  };
+  // drop test for the landing bounce: restitution e = √(bounce height ÷ drop height)
+  const drop = document.createElement('div');
+  drop.innerHTML = `<h3>Drop test (landing bounce)</h3>
+    <p class="hint" style="margin-top:0">Hold your car level H mm above a flat printed piece, let it fall on its wheels and watch (or film in slow motion) how high it bounces, B. Use the average of a few drops.</p>
+    <div class="pp"><label>Drop height H (mm)</label><input id="dropH" type="number" value="100">
+    <label>Bounce height B (mm)</label><input id="dropB" type="number" placeholder="measure"></div>
+    <button id="dropGo" class="wide" style="margin-top:8px">Set landing bounce from my test</button><p class="hint" id="dropOut"></p>`;
+  root.appendChild(drop);
+  drop.querySelector('#dropGo').onclick = () => {
+    const H = +$('dropH').value, B = +$('dropB').value;
+    if (!(H > 0 && B >= 0 && B < H)) { $('dropOut').textContent = 'Check the numbers: the bounce must be lower than the drop.'; return; }
+    state.settings.restitution = +Math.sqrt(B / H).toFixed(3);
+    renderSettings(); rebuild();
+    $('dropOut').textContent = `Landing bounce set to ${state.settings.restitution} from your car.`;
   };
   const reset = document.createElement('button'); reset.textContent = 'Reset to defaults'; reset.className = 'wide'; reset.style.marginTop = '10px';
   reset.onclick = () => { state.settings = { ...DEFAULT_SETTINGS }; renderSettings(); rebuild(); };
@@ -497,6 +524,8 @@ $('splitBed').onclick = () => {
   state.pieces = splitForBed(baked, state.settings); state.selected = -1; rebuild(); };
 $('clear').onclick = () => { state.pieces = []; state.selected = -1; $('notes').innerHTML = ''; rebuild(); };
 $('run').onclick = startRun;
+$('pause').onclick = () => { if (!run) return; run.paused = !run.paused; $('pause').textContent = run.paused ? '▶' : '⏸'; };
+$('step').onclick = () => { if (!run) return; run.paused = true; $('pause').textContent = '▶'; run.simT += 0.01; };
 $('fit').onclick = fitView;
 $('showStands').onchange = () => (standGroup.visible = $('showStands').checked);
 $('exportZip').onclick = exportZip;
