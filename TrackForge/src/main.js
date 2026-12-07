@@ -548,12 +548,24 @@ async function aiStatus() {
     const r = await res.json();
     $('aiKeyState').textContent = r.hasKey ? '✔ saved' : '— needed';
     aiState = r;
+    liveReload();
     const models = r.ollama?.models || [];
     $('aiModel').innerHTML = models.map((m) => `<option>${esc(m)}</option>`).join('');
     showEngine();
   } catch { aiUnavailable(); }
 }
 let aiState = null;
+// Live reload (only when the local TrackForge server runs, never on the website): the page
+// reloads when a file changes; the track is kept because it is saved in localStorage.
+let liveOn = false;
+function liveReload() {
+  if (liveOn || !window.EventSource) return; liveOn = true;
+  const es = new EventSource('/api/reload');
+  let lost = false;
+  es.onmessage = (e) => { if (e.data === 'reload') { save(); location.reload(); } };
+  es.onerror = () => { lost = true; }; // server restarting: EventSource retries by itself
+  es.onopen = () => { if (lost) { save(); location.reload(); } };
+}
 function showEngine() {
   const local = $('aiEngine').value === 'local', o = aiState?.ollama;
   $('aiKeyBox').hidden = local;
