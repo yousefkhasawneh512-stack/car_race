@@ -24,6 +24,14 @@
           <option value="real">Based on something real — a race circuit, road, coaster…</option>
           <option value="piece">One special track piece</option>
         </select>
+        <div class="row" style="margin:0 0 8px">
+          <select id="aiEngine" style="flex:1" title="Which AI designs the track">
+            <option value="claude">Claude: best results, needs an API key</option>
+            <option value="local">Local AI on this computer (Ollama): free, no key</option>
+          </select>
+          <select id="aiModel" hidden title="Ollama model"></select>
+        </div>
+        <p id="aiLocalHint" class="hint" hidden style="margin:0 0 8px"></p>
         <textarea id="aiPrompt" rows="4" placeholder="e.g. a fast desk track with two loops and a jump that fits in 1.5 m × 60 cm"></textarea>
         <div class="row">
           <button id="aiGo" class="primary">Design with AI</button>
@@ -49,11 +57,12 @@
         </div>
         <div class="chips" id="examples"></div>
         <ul class="notes" id="notes"></ul>
-        <p class="hint">Words it knows: start / tower, straight, turn left/right, banked, hairpin, s-curve, ramp up/down, bump, loop, double loop, jump, stunt ramp, spiral / corkscrew, finish. Sizes in mm, cm, m or inches (a plain number means cm).</p>
+        <p class="hint">Goals it understands: “reach 10 km/h” (the toy's real speed), “a drag race”, “a race with 3 overtakes”. Words it knows: start / tower, straight, turn left/right, banked, hairpin, s-curve, ramp up/down, bump, loop, double loop, jump, stunt ramp, spiral / corkscrew, finish. Sizes in mm, cm, m or inches (a plain number means cm).</p>
       </section>
 
       <section class="card">
         <h2>2 · Pieces <span id="pieceCount" class="muted"></span></h2>
+        <div class="row lanes" id="laneBar"></div>
         <ol id="pieces"></ol>
         <div class="row">
           <select id="addType"></select>
@@ -63,6 +72,11 @@
           <button id="splitBed" title="Cut long straights and wide curves so every part fits your printer">Split to fit my printer</button>
           <button id="clear" class="ghost">Clear</button>
         </div>
+        <div class="row">
+          <button id="autofix" class="primary" title="Tries hundreds of versions of your track's numbers with the full physics and keeps the safest one that passes. No AI key needed.">🔧 Auto-fix</button>
+          <button id="robust" title="Runs the track 100 times with the values we can't know exactly (rolling, weight, drag, bounce, print tolerance) changed a little each time">🎲 How sure is it?</button>
+        </div>
+        <ol id="fixLog" class="ailog"></ol>
       </section>
     </aside>
 
@@ -71,12 +85,15 @@
       <div class="toolbar">
         <button id="run" class="primary">▶ Test run</button>
         <label><input type="checkbox" id="follow" /> Follow car</label>
-        <label>Speed <select id="slow"><option value="1">1×</option><option value="0.5">½×</option><option value="0.25" selected>¼×</option></select></label>
+        <label>Speed <select id="slow"><option value="1">1× real speed</option><option value="0.5">½× slow motion</option><option value="0.25" selected>¼× slow motion</option><option value="0.1">⅒× super slow</option></select></label>
+        <button id="pause" disabled title="Pause / resume the test run">⏸</button>
+        <button id="step" disabled title="Pause and move forward 1/100 of a second">⏭ 1/100 s</button>
         <label><input type="checkbox" id="showStands" checked /> Stands</label>
         <button id="fit">Fit view</button>
       </div>
       <div id="result" class="result"></div>
       <div class="stats" id="stats"></div>
+      <div class="hud" id="hud" hidden></div>
     </section>
 
     <aside class="right">

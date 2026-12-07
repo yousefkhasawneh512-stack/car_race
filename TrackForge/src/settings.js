@@ -46,7 +46,12 @@ export const DEFAULT_SETTINGS = {
   carArea: 5,          // cm² seen from the front (width × height of the car)
   carCd: 0.4,          // drag coefficient (estimate for a small toy car)
   tipRatio: 1.75,      // sideways ÷ down force at which the car tips over a wall (estimate: half the car width ÷ height of its centre of mass)
-  landingKeep: 0.85,   // share of speed kept after a jump landing (estimate)
+  restitution: 0.3,    // bounce on landing (estimate) — measure it with the drop test below: √(bounce ÷ drop)
+  wheelDia: 10,        // mm — measure one wheel of your car
+  wheelMass: 1,        // g, all four wheels (estimate: four 10 mm plastic wheels); spinning them up takes energy
+  jointStep: 0.1,      // mm step between two joined pieces (about half a 0.2 mm print layer; feel it with a fingernail)
+  plaModulus: 3400,    // MPa stiffness of printed PLA (PolyLite PLA data sheet: 3427 MPa in X-Y) — use your filament's
+  plaLossFactor: 0.02, // internal damping of PLA at room temperature (estimate; it only costs a tiny bit of speed)
   safetyMargin: 20,    // % extra start height on top of the lowest that works
 };
 
@@ -68,10 +73,12 @@ export const SETTING_GROUPS = [
     ['realCurveAngle', 'Curve piece angle', '°'], ['realLoopHeight', 'Loop height', 'mm']] },
   { title: 'Printer', keys: [
     ['bedX', 'Bed X', 'mm'], ['bedY', 'Bed Y', 'mm'], ['bedZ', 'Max height', 'mm'],
-    ['plaDensity', 'Filament density', 'g/cm³']] },
-  { title: 'Test-run physics (estimates)', keys: [
+    ['plaDensity', 'Filament density', 'g/cm³'], ['plaModulus', 'Filament stiffness (data sheet)', 'MPa'],
+    ['plaLossFactor', 'Filament damping', '']] },
+  { title: 'Test-run physics (measure what you can)', keys: [
     ['rollLoss', 'Rolling loss (calibrate below)', ''], ['wallLoss', 'Wall rub loss', ''],
     ['launchSpeed', 'Launcher speed', 'm/s'], ['carMass', 'Car weight', 'g'], ['carArea', 'Car front area', 'cm²'],
-    ['carCd', 'Car drag coefficient', ''], ['tipRatio', 'Tip-over ratio', ''], ['landingKeep', 'Speed kept on landing', ''],
+    ['carCd', 'Car drag coefficient', ''], ['tipRatio', 'Tip-over ratio', ''], ['restitution', 'Landing bounce (drop test below)', ''],
+    ['wheelDia', 'Wheel diameter', 'mm'], ['wheelMass', 'Weight of all 4 wheels', 'g'], ['jointStep', 'Step at each joint', 'mm'],
     ['safetyMargin', 'Start height margin', '%']] },
 ];
