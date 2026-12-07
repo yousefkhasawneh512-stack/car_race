@@ -5,6 +5,7 @@ import { parseDescription, completeTrack } from './parser.js';
 import { simulate, autoStartHeight, calibrateRoll } from './physics.js';
 import { DEFAULT_SETTINGS, SETTING_GROUPS } from './settings.js';
 import { toPrintSTL, makeZip, download } from './export.js';
+import { autoFix, robustness } from './optimize.js';
 
 const $ = (id) => document.getElementById(id);
 const STORE = 'trackforge.v1';
@@ -433,15 +434,33 @@ async function aiStatus() {
     if (!res.ok) throw new Error('no server');
     const r = await res.json();
     $('aiKeyState').textContent = r.hasKey ? '✔ saved' : '— needed';
-    if (!r.hasKey) $('aiKeyBox').open = true;
+    aiState = r;
+    const models = r.ollama?.models || [];
+    $('aiModel').innerHTML = models.map((m) => `<option>${esc(m)}</option>`).join('');
+    showEngine();
   } catch { aiUnavailable(); }
 }
+let aiState = null;
+function showEngine() {
+  const local = $('aiEngine').value === 'local', o = aiState?.ollama;
+  $('aiKeyBox').hidden = local;
+  if (!local && aiState && !aiState.hasKey) $('aiKeyBox').open = true;
+  $('aiModel').hidden = !local || !o?.models?.length;
+  $('aiLocalHint').hidden = !local;
+  $('aiLocalHint').textContent = !o?.running
+    ? 'Ollama is not running on this computer. To use a free local AI: install Ollama from ollama.com, then run “ollama pull qwen2.5:7b” (a model that can use tools, about 4.7 GB of disk). Local models are usually less clever than Claude, but every design still goes through the same full physics checks.'
+    : !o.models.length ? 'Ollama is running but has no model. Run “ollama pull qwen2.5:7b” (about 4.7 GB).'
+    : 'Runs on this computer. Slower and usually less clever than Claude; every design still goes through the same full physics checks.';
+  $('aiGo').disabled = local && !o?.models?.length;
+}
+$('aiEngine').onchange = showEngine;
 // The website copy has no server: the AI must run on the user's computer with their own key.
 function aiUnavailable() {
   $('aiGo').disabled = true; $('aiKeyBox').hidden = true; $('aiLog').innerHTML = '';
-  aiLog('The AI designer runs in the TrackForge app on your computer, because it uses your own Claude API key. ' +
+  $('aiEngine').parentElement.hidden = true; $('aiLocalHint').hidden = true;
+  aiLog('The AI designer runs in the TrackForge app on your computer: with Claude (your own API key) or a free local AI (Ollama). ' +
     'Get it from <a href="https://github.com/yousefkhasawneh512-stack/car_race/tree/main/TrackForge" target="_blank" rel="noopener">GitHub</a> ' +
-    'and double-click “Start TrackForge.cmd”. Everything else works right here.', 'muted');
+    'and double-click “Start TrackForge.cmd”. Everything else works right here, including 🔧 Auto-fix.', 'muted');
 }
 async function aiDesign() {
   const prompt = $('aiPrompt').value.trim();
@@ -453,7 +472,7 @@ async function aiDesign() {
   try {
     const res = await fetch('/api/ai/design', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: aiCtrl.signal,
-      body: JSON.stringify({ mode: $('aiMode').value, prompt, settings: state.settings }),
+      body: JSON.stringify({ mode: $('aiMode').value, prompt, settings: state.settings, engine: $('aiEngine').value, model: $('aiModel').value }),
     });
     const reader = res.body.getReader(), dec = new TextDecoder();
     let buf = '';
@@ -517,6 +536,49 @@ $('addPiece').onclick = () => {
   const type = $('addType').value;
   const at = state.pieces.length && state.pieces[state.pieces.length - 1].type === 'finish' && type !== 'finish' ? state.pieces.length - 1 : state.pieces.length;
   state.pieces.splice(at, 0, withRealSizes({ type, params: {} })); state.selected = at; rebuild();
+};
+// ---------------- Auto-fix and robustness (built in, no AI key) ----------------
+const escT = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const htmlList = (items) => `<ul>${items.map((x) => `<li>${escT(x)}</li>`).join('')}</ul>`;
+function fixLog(html, cls = '') {
+  const li = document.createElement('li'); li.className = cls; li.innerHTML = html;
+  $('fixLog').appendChild(li); $('fixLog').scrollTop = 1e9; return li;
+}
+function showRobust(rb) {
+  fixLog(`<b>Finishes in ${rb.finished} of ${rb.runs} runs</b> with the uncertain values (rolling, wall rub, weight, drag, bounce, print tolerance) changed a little each time.` +
+    (rb.reasons.length ? htmlList(rb.reasons.slice(0, 3).map((r) => `${r.count}× ${r.text}`)) : ''), rb.finished / rb.runs >= 0.95 ? 'ok' : 'bad');
+}
+let fixCtrl = null;
+$('autofix').onclick = async () => {
+  if (fixCtrl) { fixCtrl.abort(); return; }
+  if (!state.pieces.length) return;
+  $('fixLog').innerHTML = '';
+  if (state.pieces.some((p) => p.range || p.part)) {
+    fixLog('Auto-fix works on the whole track, before it is cut into parts. Build the track again, run Auto-fix, then split it (downloads are split automatically anyway).', 'bad');
+    return;
+  }
+  fixCtrl = new AbortController(); $('autofix').textContent = '■ Stop';
+  const prog = fixLog('Testing versions of your track with the full physics…', 'muted');
+  try {
+    const r = await autoFix(state.pieces, state.settings, {
+      tries: 400, signal: fixCtrl.signal,
+      onProgress: (p) => { prog.textContent = `${p.tests} versions tested · best so far: ${p.bestOk ? 'passes ✔' : 'not passing yet'}`; },
+    });
+    prog.textContent = `${r.tests} versions tested${fixCtrl.signal.aborted ? ' (stopped early)' : ''}.`;
+    fixLog(`<b>Before:</b> ${r.before.ok ? 'passed' : `${r.before.problems.length} problem(s)`}` + (r.before.problems.length ? htmlList(r.before.problems) : ''), 'muted');
+    if (r.changes.length) {
+      fixLog(`<b>Changed:</b>${htmlList(r.changes)}`, 'say');
+      state.pieces = r.pieces; state.selected = -1; rebuild(); save();
+    } else fixLog(r.before.ok ? 'Nothing needed changing.' : 'No change of sizes helped.', 'muted');
+    fixLog(`<b>After:</b> ${r.after.ok ? 'passes every check ✔' : 'still has problems. It needs a different layout (other pieces or another order): try the AI designer or change the pieces.'}` +
+      (r.after.ok ? '' : htmlList(r.after.problems)), r.after.ok ? 'ok' : 'bad');
+    if (r.after.ok) showRobust(robustness(state.pieces, state.settings));
+  } finally { fixCtrl = null; $('autofix').textContent = '🔧 Auto-fix'; }
+};
+$('robust').onclick = () => {
+  if (!state.pieces.length) return;
+  $('fixLog').innerHTML = '';
+  showRobust(robustness(state.pieces, state.settings));
 };
 $('splitBed').onclick = () => {
   if (!state.pieces.length) return;

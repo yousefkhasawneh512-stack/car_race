@@ -18,7 +18,10 @@ const readBody = (req) => new Promise((ok, bad) => {
 const json = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
 
 async function api(req, res, url) {
-  if (url === '/api/ai/status') return json(res, 200, { hasKey: !!(readKey() || process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN) });
+  if (url === '/api/ai/status') {
+    const { ollamaStatus } = await import('./src/localai.js');
+    return json(res, 200, { hasKey: !!(readKey() || process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN), ollama: await ollamaStatus() });
+  }
   if (url === '/api/ai/key' && req.method === 'POST') {
     const { key } = await readBody(req);
     if (key) fs.writeFileSync(KEY_FILE, String(key).trim()); else fs.rmSync(KEY_FILE, { force: true });
@@ -32,7 +35,9 @@ async function api(req, res, url) {
     res.on('close', () => ctrl.abort());
     const emit = (ev) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(ev)}\n\n`); };
     try {
-      await designTrack({ mode: body.mode, prompt: String(body.prompt || '').slice(0, 4000), settings: body.settings, apiKey: readKey(), signal: ctrl.signal }, emit);
+      const job = { mode: body.mode, prompt: String(body.prompt || '').slice(0, 4000), settings: body.settings, signal: ctrl.signal };
+      if (body.engine === 'local') await (await import('./src/localai.js')).designTrackLocal({ ...job, model: body.model }, emit);
+      else await designTrack({ ...job, apiKey: readKey() }, emit);
     } catch (err) {
       if (!ctrl.signal.aborted) emit({ type: 'error', text: friendlyError(err) });
     }

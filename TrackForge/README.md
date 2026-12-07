@@ -38,6 +38,25 @@ installed with `npm install` the first time.
 5. **Download all pieces** — a zip of STL files in driving order, stands for
    raised track, spiral posts and a README with print notes.
 
+## 🔧 Auto-fix and 🎲 How sure is it? (built in, no AI key)
+
+**Auto-fix** takes your track and tries about 500 versions of its numbers: start
+height, curve radius and banking, loop size, bump height, kicker angle and
+length, and landing length. It never changes your pieces, their order, or the
+direction and angle of your turns. Every version gets the full test run
+(including flex, joints, wheels and bounces) and the collision check. It keeps
+the one that passes with a sensible safety margin and changes the least. You
+see the progress, the problems before, the list of changes, and the result.
+If no change of sizes helps, it says so: the track then needs different pieces.
+It runs in your browser in a few seconds, on the website too.
+
+**How sure is it?** runs the track 100 times with the values nobody knows
+exactly (rolling loss, wall rub, car weight, air drag, landing bounce, the step
+at the joints from print tolerance, tip-over ratio, wheel weight) changed a
+little each time. It reports something like "finishes in 96 of 100 runs" and
+the most common reason a run failed. Auto-fix also uses this, so it prefers
+designs that keep working when the real car differs a bit.
+
 ## AI designer
 
 Pick what you want in the **AI designer** box:
@@ -56,8 +75,17 @@ the ▶ Test run button. It reads every problem, fixes the design and tests agai
 It only hands it over once a test run passes, or it tells you plainly what
 could not be fixed. Each test shows up in the list as it happens.
 
-It needs an Anthropic API key (console.anthropic.com): paste it under
-**AI designer → API key**. The key is saved only on this computer in
+Choose which AI designs it:
+
+- **Claude** (best results): needs an Anthropic API key (console.anthropic.com).
+  Paste it under **AI designer → API key**.
+- **Local AI on this computer** (free, no key): needs
+  [Ollama](https://ollama.com) and a model that can use tools, for example
+  `ollama pull qwen2.5:7b` (about 4.7 GB of disk). Local models are usually less
+  clever than Claude, but their designs go through exactly the same physics
+  checks. If one gets stuck, run 🔧 Auto-fix on its last version.
+
+For Claude, the key is saved only on this computer in
 `anthropic_key.txt` and is never sent to the browser. Each design uses some API
 credit.
 
@@ -115,6 +143,8 @@ sizes you measure.
 - `src/geometry.js` — piece shapes, joints, splitting, stands
 - `src/physics.js` — test-run simulation and automatic start height
 - `src/analyze.js` — full check of a track: test run, collisions, near-misses
-- `src/ai.js` — AI designer (runs in `server.js`, never in the browser)
+- `src/ai.js` — Claude designer (runs in `server.js`, never in the browser)
+- `src/localai.js` — local designer through Ollama (also in `server.js`)
+- `src/optimize.js` — Auto-fix and the robustness check (in the browser)
 - `src/export.js` — STL and zip writers
 - `src/main.js` — 3D view and UI (three.js)

@@ -37,13 +37,29 @@ export function resolveAuto(pieces, S) {
   return { autoHeight: h, pieces: pieces.map((p) => (p.type === 'start' && (p.params?.auto ?? true) && h ? { ...p, params: { ...p.params, height: h } } : p)) };
 }
 
+// The rules for a good track, shared by the full check, the AI and Auto-fix.
+// pieces must already have their start height (no auto).
+export function judge(resolved, S) {
+  const layout = layoutTrack(resolved, S);
+  const sim = simulate(layout.placed, S, S.launchSpeed);
+  const collisions = findCollisions(layout.placed, S);
+  const problems = [];
+  if (!sim.ok) problems.push(`Test run failed at piece ${sim.piece + 1} (${resolved[sim.piece]?.type}): ${sim.why}`);
+  for (const c of collisions) problems.push(`Pieces ${c.pieces[0] + 1} and ${c.pieces[1] + 1} hit each other near x=${c.at[0]} z=${c.at[2]} mm (height difference ${c.gapHeight} mm; the car needs about ${32 + S.floorThick + S.wallHeight} mm).`);
+  for (const e of sim.events || []) if (e.serious) problems.push(`Piece ${e.piece + 1}: ${e.note}`);
+  const sagging = (sim.spans || []).filter((sp) => sp.sag > sp.L / 250);
+  for (const sp of sagging) problems.push(`Piece ${sp.piece + 1}: the track sags ${sp.sag.toFixed(1)} mm under the car between supports ${Math.round(sp.L)} mm apart (the usual limit is 1/250 of the gap, ${(sp.L / 250).toFixed(1)} mm). Move it so a stand fits underneath (no track below), shorten the gap or make the floor thicker.`);
+  if (sim.ok && sim.speed < 0.3) problems.push(`The car only just reaches the finish (${sim.speed.toFixed(2)} m/s); small real-world differences could stop it.`);
+  if (sim.ok && sim.maxTipRatio > 0.85 * (S.tipRatio ?? 1.75)) problems.push(`Piece ${sim.maxTipPiece + 1}: the car is close to tipping over the wall (ratio ${sim.maxTipRatio} of ${S.tipRatio ?? 1.75}).`);
+  if (sim.ok && sim.minTopMargin < 0.25) problems.push(`A loop is only just made (floor force at the top ${sim.minTopMargin.toFixed(2)} g); aim for at least 0.25 g.`);
+  return { layout, sim, collisions, problems, ok: sim.ok && problems.length === 0 };
+}
+
 export function analyzeTrack(pieces, S) {
   const bad = pieces.map((p, i) => (!PIECES[p?.type] ? i : -1)).filter((i) => i >= 0);
   if (bad.length) return { ok: false, problems: [`Unknown piece type at index ${bad.join(', ')}. Allowed: ${Object.keys(PIECES).join(', ')}`] };
   const { autoHeight, pieces: resolved } = resolveAuto(pieces, S);
-  const layout = layoutTrack(resolved, S);
-  const sim = simulate(layout.placed, S, S.launchSpeed);
-  const collisions = findCollisions(layout.placed, S);
+  const { layout, sim, problems, ok } = judge(resolved, S);
   let mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity], length = 0, tooBig = 0, vol = 0;
   for (const pl of layout.placed) {
     for (let i = 0; i < pl.drive.length; i++) {
@@ -54,17 +70,8 @@ export function analyzeTrack(pieces, S) {
     const st = triStats(pl.tris); vol += st.vol;
     if (!fitsBed(st, S, pl.type).ok) tooBig++;
   }
-  const problems = [];
-  if (!sim.ok) problems.push(`Test run failed at piece ${sim.piece} (${resolved[sim.piece]?.type}): ${sim.why}`);
-  for (const c of collisions) problems.push(`Pieces ${c.pieces[0]} and ${c.pieces[1]} hit each other near x=${c.at[0]} z=${c.at[2]} mm (height difference ${c.gapHeight} mm; the car needs about ${32 + S.floorThick + S.wallHeight} mm).`);
-  for (const e of sim.events || []) if (e.serious) problems.push(`Piece ${e.piece}: ${e.note}`);
-  const sagging = (sim.spans || []).filter((sp) => sp.sag > sp.L / 250);
-  for (const sp of sagging) problems.push(`Piece ${sp.piece}: the track sags ${sp.sag.toFixed(1)} mm under the car between supports ${Math.round(sp.L)} mm apart (the usual limit is 1/250 of the gap, ${(sp.L / 250).toFixed(1)} mm). Move it so a stand fits underneath (no track below), shorten the gap or make the floor thicker.`);
-  if (sim.ok && sim.speed < 0.3) problems.push(`The car only just reaches the finish (${sim.speed.toFixed(2)} m/s); small real-world differences could stop it.`);
-  if (sim.ok && sim.maxTipRatio > 0.85 * (S.tipRatio ?? 1.75)) problems.push(`Piece ${sim.maxTipPiece}: the car is close to tipping over the wall (ratio ${sim.maxTipRatio} of ${S.tipRatio ?? 1.75}).`);
-  if (sim.ok && sim.minTopMargin < 0.25) problems.push(`A loop is only just made (floor force at the top ${sim.minTopMargin.toFixed(2)} g); aim for at least 0.25 g.`);
   return {
-    ok: sim.ok && collisions.length === 0 && problems.length === 0,
+    ok,
     problems,
     testRun: {
       finished: sim.ok, timeSeconds: +sim.time.toFixed(2), finishSpeed: +sim.speed.toFixed(2), topSpeed: sim.topSpeed,
@@ -72,7 +79,7 @@ export function analyzeTrack(pieces, S) {
       worstTipRatio: sim.maxTipRatio, speedEnteringEachPiece: sim.entrySpeeds,
       joints: sim.joints, energyLostAtJointsMJ: sim.jointLossMJ, energyLostToTrackFlexMJ: sim.sagLossMJ,
       worstSagMm: (sim.spans || []).length ? +Math.max(...sim.spans.map((sp) => sp.sag)).toFixed(2) : 0,
-      highestBounceMm: sim.maxBounceMm, notes: (sim.events || []).filter((e) => !e.serious).map((e) => `Piece ${e.piece}: ${e.note}`),
+      highestBounceMm: sim.maxBounceMm, notes: (sim.events || []).filter((e) => !e.serious).map((e) => `Piece ${e.piece + 1}: ${e.note}`),
     },
     autoStartHeight: autoHeight,
     size: { lengthOfTrack: Math.round(length), footprintX: Math.round(mx[0] - mn[0]), footprintZ: Math.round(mx[2] - mn[2]), height: Math.round(mx[1] - mn[1] + S.floorThick) },

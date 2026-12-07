@@ -18,7 +18,7 @@ function catalog() {
   }).join('\n');
 }
 
-const SYSTEM = `You design gravity-powered tracks for 1:64 die-cast toy cars in TrackForge. The pieces you choose are 3D-printed and clip onto real orange toy-car track.
+export const SYSTEM = `You design gravity-powered tracks for 1:64 die-cast toy cars in TrackForge. The pieces you choose are 3D-printed and clip onto real orange toy-car track.
 
 How a track works:
 - A track is an ordered list of pieces; each starts where the previous one ends. Units are millimetres and degrees.
@@ -47,7 +47,7 @@ Modes:
 
 Write short, plain sentences for the user (they may be young): what you built, what the test runs found and fixed, and anything they should know.`;
 
-function settingsNote(S) {
+export function settingsNote(S) {
   const real = [];
   if (S.realStraight > 0) real.push(`a real straight piece is ${S.realStraight} mm long`);
   if (S.realCurveRadius > 0) real.push(`a real curve has a ${S.realCurveRadius} mm radius`);
@@ -58,7 +58,7 @@ function settingsNote(S) {
     (S.launchSpeed > 0 ? ` The user has a launcher giving ${S.launchSpeed} m/s.` : '');
 }
 
-const pieceSchema = {
+export const pieceSchema = {
   type: 'array', minItems: 1, maxItems: 80,
   items: {
     type: 'object', additionalProperties: false, required: ['type'],
@@ -67,7 +67,7 @@ const pieceSchema = {
 };
 
 // Tool inputs stream in as they are written, so check them before use.
-function invalidPieces(list) {
+export function invalidPieces(list) {
   if (!Array.isArray(list) || list.length < 1 || list.length > 80) return 'pieces must be a list of 1 to 80 pieces';
   for (const [i, p] of list.entries()) {
     if (!p || typeof p !== 'object' || !PIECES[p.type]) return `piece ${i} has an unknown type; allowed: ${Object.keys(PIECES).join(', ')}`;
@@ -76,7 +76,7 @@ function invalidPieces(list) {
   return null;
 }
 
-function cleanPieces(list) {
+export function cleanPieces(list) {
   return list.map((p) => {
     const def = PIECES[p.type], params = {};
     for (const spec of def.params) {
@@ -90,7 +90,7 @@ function cleanPieces(list) {
   });
 }
 
-function shortReport(r) {
+export function shortReport(r) {
   const { resolvedPieces, ...rest } = r;
   return JSON.stringify({ ...rest, startHeightUsed: r.autoStartHeight });
 }
@@ -103,7 +103,7 @@ export async function designTrack({ mode, prompt, settings, apiKey, signal }, em
 
   const testTool = betaTool({
     name: 'test_track',
-    description: 'Build the track from the piece list and test-run the car with real physics. Returns ok, a list of problems, test-run numbers (time, speeds entering each piece, loop force, tip-over ratio), size and printing info.',
+    description: 'Build the track from the piece list and test-run the car with real physics. Piece numbers in problems and notes count from 1 (the first piece in your list is piece 1). Returns ok, a list of problems, test-run numbers (time, speeds entering each piece, loop force, tip-over ratio), size and printing info.',
     inputSchema: { type: 'object', additionalProperties: false, required: ['pieces'], properties: { pieces: pieceSchema, note: { type: 'string', description: 'One short sentence: what you changed in this version.' } } },
     eager_input_streaming: true,
     run: async ({ pieces, note }) => {
