@@ -296,7 +296,10 @@ const frameOf = (q) => ({ o: q.p, t: q.t, u: q.u, s: q.s });
 const mapQ = (q, fp, fd) => ({ ...q, p: fp(q.p), t: fd(q.t), u: fd(q.u), s: fd(q.s) });
 
 // Build a piece (or one printable part of it) in its own frame.
-export function buildPiece(piece, S) {
+// Stands in for MeshBuilder when only the car's path is needed (physics): makes no triangles.
+class NoMesh { constructor() { this.v = []; this.xf = null; } tri() {} quad() {} box() {} }
+
+export function buildPiece(piece, S, mesh = true) {
   const P = pieceParams(piece);
   if (P.wall > S.wallHeight) S = { ...S, wallHeight: P.wall }; // taller side walls on this piece
   const core = PIECES[piece.type].core(P);
@@ -336,7 +339,7 @@ export function buildPiece(piece, S) {
   const toPart = (v) => add(fL(F0, v), [off, 0, 0]);
   const mapPart = (q) => mapQ(q, toPart, (d) => dL(F0, d));
   for (const sg of segs) sg.pts = sg.pts.map(mapPart);
-  const mb = new MeshBuilder();
+  const mb = mesh ? new MeshBuilder() : new NoMesh();
   const drive = [];
   if (segs[0].startJoint) {
     zone(mb, ID, 'start', S);
@@ -369,11 +372,23 @@ export function buildPiece(piece, S) {
   return { tris: new Float32Array(mb.v), drive, end, noStands: !!core.noStands, airAfter: !!core.airAfter, posts, params: P };
 }
 
-// Place all pieces one after another.
-export function layoutTrack(pieces, S) {
+// Path-only pieces for physics, remembered per settings object (races test the same pieces many times).
+const pathCache = new WeakMap();
+function pathPiece(pc, S) {
+  let m = pathCache.get(S);
+  if (!m) { m = new Map(); pathCache.set(S, m); }
+  const key = JSON.stringify(pc);
+  let b = m.get(key);
+  if (!b) { b = buildPiece(pc, S, false); if (m.size > 2000) m.clear(); m.set(key, b); }
+  return b;
+}
+
+// Place all pieces one after another. opts.mesh = false skips the printable triangles
+// (tris comes back empty); the path the car drives is exactly the same.
+export function layoutTrack(pieces, S, { mesh = true } = {}) {
   let F = ID, airBefore = false;
   const placed = pieces.map((pc, index) => {
-    const b = buildPiece(pc, S);
+    const b = mesh ? buildPiece(pc, S) : pathPiece(pc, S);
     const W = F;
     const wall = Math.max(S.wallHeight, b.params.wall || 0);
     const drive = b.drive.map((q) => ({ ...mapQ(q, (v) => fW(W, v), (d) => dW(W, d)), piece: index, wall }));
