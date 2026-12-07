@@ -44,7 +44,7 @@ const dotp = (p, ax, o) => (p[0] - o[0]) * ax[0] + (p[2] - o[2]) * ax[2];
 // Race two lanes (each a list of pieces with a fixed start height) with identical cars.
 // A lead change counts once the new leader is CLEAR mm ahead, so a near-tie is not an overtake.
 // S2 = settings for car B on lane 2 (its own weight, drag, rolling loss…); default the same car.
-export const CAR_KEYS = ['carMass', 'carArea', 'carCd', 'rollLoss', 'wallLoss', 'wheelDia', 'wheelMass', 'tipRatio', 'restitution'];
+export const CAR_KEYS = ['carMass', 'carArea', 'carCd', 'rollLoss', 'wallLoss', 'wheelDia', 'wheelMass', 'carHalfTrack', 'tipRatio', 'restitution'];
 export const carBSettings = (S, carB) => ({ ...S, ...Object.fromEntries(Object.entries(carB || {}).filter(([k, v]) => CAR_KEYS.includes(k) && Number.isFinite(v))) });
 export function race(lanes, S, CLEAR = 10, atX = null, S2 = S) {
   const sims = lanes.map((pcs, i) => { const s = i ? S2 : S; return simulate(layoutTrack(pcs, s).placed, s, s.launchSpeed); });

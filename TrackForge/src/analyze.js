@@ -23,9 +23,11 @@ export function findCollisions(placed, S) {
         if (Math.abs(o.s0 - q.s0) < 250) continue; // neighbours along the track
         if (q.u[1] < 0.5 || o.u[1] < 0.5) continue; // inside a loop the track passes itself by design
         const h = Math.hypot(o.p[0] - q.p[0], o.p[2] - q.p[2]);
-        if (h < S.trackWidth + 4 && Math.abs(o.p[1] - q.p[1]) < clearance) {
+        // the lower track's walls (taller on some curves) also need room under the track above
+        const room = Math.max(clearance, 32 + S.floorThick + Math.max(q.wall ?? 0, o.wall ?? 0));
+        if (h < S.trackWidth + 4 && Math.abs(o.p[1] - q.p[1]) < room) {
           const k = `${Math.min(q.piece, o.piece)}-${Math.max(q.piece, o.piece)}`;
-          if (!found.has(k)) found.set(k, { pieces: [q.piece, o.piece], at: q.p.map((v) => Math.round(v)), gapHeight: Math.round(Math.abs(o.p[1] - q.p[1])) });
+          if (!found.has(k)) found.set(k, { pieces: [q.piece, o.piece], at: q.p.map((v) => Math.round(v)), gapHeight: Math.round(Math.abs(o.p[1] - q.p[1])), needs: +room.toFixed(1) });
         }
       }
     }
@@ -46,12 +48,12 @@ export function judge(resolved, S) {
   const collisions = findCollisions(layout.placed, S);
   const problems = [];
   if (!sim.ok) problems.push(`Test run failed at piece ${sim.piece + 1} (${resolved[sim.piece]?.type}): ${sim.why}`);
-  for (const c of collisions) problems.push(`Pieces ${c.pieces[0] + 1} and ${c.pieces[1] + 1} hit each other near x=${c.at[0]} z=${c.at[2]} mm (height difference ${c.gapHeight} mm; the car needs about ${32 + S.floorThick + S.wallHeight} mm).`);
+  for (const c of collisions) problems.push(`Pieces ${c.pieces[0] + 1} and ${c.pieces[1] + 1} hit each other near x=${c.at[0]} z=${c.at[2]} mm (height difference ${c.gapHeight} mm; the car and walls need about ${c.needs} mm).`);
   for (const e of sim.events || []) if (e.serious) problems.push(`Piece ${e.piece + 1}: ${e.note}`);
   const sagging = (sim.spans || []).filter((sp) => sp.sag > sp.L / 250);
   for (const sp of sagging) problems.push(`Piece ${sp.piece + 1}: the track sags ${sp.sag.toFixed(1)} mm under the car between supports ${Math.round(sp.L)} mm apart (the usual limit is 1/250 of the gap, ${(sp.L / 250).toFixed(1)} mm). Move it so a stand fits underneath (no track below), shorten the gap or make the floor thicker.`);
   if (sim.ok && sim.speed < 0.3) problems.push(`The car only just reaches the finish (${sim.speed.toFixed(2)} m/s); small real-world differences could stop it.`);
-  if (sim.ok && sim.maxTipRatio > 0.85 * (S.tipRatio ?? 1.75)) problems.push(`Piece ${sim.maxTipPiece + 1}: the car is close to tipping over the wall (ratio ${sim.maxTipRatio} of ${S.tipRatio ?? 1.75}).`);
+  if (sim.ok && sim.maxTipShare > 0.85) problems.push(`Piece ${sim.maxTipPiece + 1}: the car is close to tipping over the wall (${Math.round(sim.maxTipShare * 100)} % of the tipping limit). Bank the curve, widen it or give it taller walls.`);
   if (sim.ok && sim.minTopMargin < 0.25) problems.push(`A loop is only just made (floor force at the top ${sim.minTopMargin.toFixed(2)} g); aim for at least 0.25 g.`);
   return { layout, sim, collisions, problems, ok: sim.ok && problems.length === 0 };
 }
@@ -96,7 +98,7 @@ export function analyzeTrack(pieces, S, opts = {}) {
     testRun: {
       finished: sim.ok, timeSeconds: +sim.time.toFixed(2), finishSpeed: +sim.speed.toFixed(2), topSpeed: sim.topSpeed, topSpeedKmhReal: +(sim.topSpeed * 3.6).toFixed(1),
       airTimeSeconds: sim.airTime, loopTopForceG: Number.isFinite(sim.minTopMargin) ? +sim.minTopMargin.toFixed(2) : null,
-      worstTipRatio: sim.maxTipRatio, speedEnteringEachPiece: sim.entrySpeeds,
+      worstTipRatio: sim.maxTipRatio, tipShareOfLimit: sim.maxTipShare, speedEnteringEachPiece: sim.entrySpeeds,
       joints: sim.joints, energyLostAtJointsMJ: sim.jointLossMJ, energyLostToTrackFlexMJ: sim.sagLossMJ,
       worstSagMm: (sim.spans || []).length ? +Math.max(...sim.spans.map((sp) => sp.sag)).toFixed(2) : 0,
       highestBounceMm: sim.maxBounceMm, notes: (sim.events || []).filter((e) => !e.serious).map((e) => `Piece ${e.piece + 1}: ${e.note}`),

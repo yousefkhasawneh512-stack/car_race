@@ -29,6 +29,7 @@ How a track works:
 - "loop" side-steps by one track width so the exit passes beside the entry.
 - "spiral" turns are stacked: the height change per turn must leave room for the car (about 40 mm + floor + walls), so keep |rise| / turns ≥ 70.
 - "curve" dir left/right, angle and radius; "bank" tilts it so the car can corner faster without tipping over the 4 mm side wall.
+- "curve" and "spiral" also take "wall" (mm, 0 = normal): taller side walls. A wall taller than the wheel radius stops the wheel climbing it, and one as tall as the car's centre of mass holds the car in tight, fast turns (the side push then rubs on the wall and costs a little speed). Taller walls need more room under any track above them.
 - Parts that are too big for the printer are cut automatically when printing; you do not need to split them.
 
 Piece catalogue (type: params):

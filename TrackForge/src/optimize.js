@@ -22,8 +22,8 @@ function knobs(pieces, startLocked) {
     const v = (k) => p.params[k] ?? num(p.type, k).def;
     switch (p.type) {
       case 'start': if (!startLocked) add(i, 'height', 40, 2000); break;
-      case 'curve': add(i, 'radius', v('radius') * 0.6, v('radius') * 4); add(i, 'bank', 0, 45); break;
-      case 'spiral': add(i, 'radius', v('radius') * 0.8, v('radius') * 2); add(i, 'bank', 0, 40); break;
+      case 'curve': add(i, 'radius', v('radius') * 0.6, v('radius') * 4); add(i, 'bank', 0, 45); add(i, 'wall', 0, 12); break;
+      case 'spiral': add(i, 'radius', v('radius') * 0.8, v('radius') * 2); add(i, 'bank', 0, 40); add(i, 'wall', 0, 12); break;
       case 'loop': add(i, 'radius', v('radius') * 0.7, v('radius') * 1.3); break;
       case 'hump': add(i, 'height', v('height') * 0.4, v('height')); break;
       case 'jump': add(i, 'angle', 3, 30); break;
@@ -36,7 +36,7 @@ function knobs(pieces, startLocked) {
 
 function margin(j, S) {
   const sim = j.sim;
-  const tip = 1 - sim.maxTipRatio / (S.tipRatio ?? 1.75);
+  const tip = 1 - (sim.maxTipShare ?? 0);
   const loop = Number.isFinite(sim.minTopMargin) ? Math.min(1, (sim.minTopMargin - 0.25) / 0.75) : 1;
   const speed = Math.min(1, (sim.speed - 0.3) / 1);
   const sag = 1 - Math.max(0, ...(sim.spans || []).map((sp) => sp.sag / (sp.L / 250)));

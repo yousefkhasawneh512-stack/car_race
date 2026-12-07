@@ -17,7 +17,36 @@ const readBody = (req) => new Promise((ok, bad) => {
 });
 const json = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
 
+// Live reload: open pages reload when a file changes. If code the server itself runs changes
+// (server.js or the modules the AI imports), the server exits with code 3 and
+// "Start TrackForge.cmd" starts it again; the pages reconnect and reload.
+const reloadClients = new Set();
+const PAGE_ONLY = new Set(['index.html', 'styles.css', path.join('src', 'main.js'), path.join('src', 'export.js')]);
+let pending = null, restart = false;
+function changed(rel) {
+  if (!rel || rel.includes('node_modules') || rel.endsWith('anthropic_key.txt') || rel.startsWith('.')) return;
+  if (!/\.(js|html|css)$/.test(rel)) return;
+  if (!PAGE_ONLY.has(rel)) restart = true;
+  clearTimeout(pending);
+  pending = setTimeout(() => {
+    for (const c of reloadClients) c.write('data: reload\n\n');
+    if (restart && process.env.TRACKFORGE_SUPERVISED) { console.log('Code changed: restarting…'); setTimeout(() => process.exit(3), 100); }
+    restart = false;
+  }, 200);
+}
+try {
+  fs.watch(root, (e, f) => f && changed(String(f)));
+  fs.watch(path.join(root, 'src'), (e, f) => f && changed(path.join('src', String(f))));
+} catch (e) { console.log('Live reload is off:', e.message); }
+
 async function api(req, res, url) {
+  if (url === '/api/reload') {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+    res.write(': live reload\n\n');
+    reloadClients.add(res);
+    res.on('close', () => reloadClients.delete(res));
+    return;
+  }
   if (url === '/api/ai/status') {
     const { ollamaStatus } = await import('./src/localai.js');
     return json(res, 200, { hasKey: !!(readKey() || process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN), ollama: await ollamaStatus() });

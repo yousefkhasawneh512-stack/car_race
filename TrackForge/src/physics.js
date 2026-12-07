@@ -6,7 +6,12 @@
 //  - side-wall rubbing ∝ wall contact force in curves,
 //  - air drag ½·ρ·Cd·A·v² using your car's weight and size,
 //  - loops/crests: the car leaves the track when the floor would have to pull,
-//  - flat curves: the car tips over the wall when sideways/down force is too big,
+//  - curves: the car tips over when sideways ÷ down force passes a limit. With a normal wall
+//    (no taller than the wheel radius, so the wheel can climb it) the car rolls about its outer
+//    wheels: limit = b ÷ hc (the tip-over ratio; b = half the wheel track, hc = centre-of-mass
+//    height = b ÷ tip-over ratio). A wall taller than the wheel radius stops the wheel, and the
+//    car can only roll over the wall's top edge: limit = b ÷ (hc − wall). A wall as tall as the
+//    centre of mass holds the car in; the wall then takes the side push (wall rub loss),
 //  - jumps: real projectile flight; on landing the speed along the track is kept and the
 //    speed into the track bounces back × restitution (measure it with the drop test),
 //  - spinning up the wheels: kinetic energy ½·(m + I/r²)·v², wheels as solid discs,
@@ -18,6 +23,7 @@
 import { sub, dot, len, mul, add, norm } from './geometry.js';
 
 const g = 9810; // mm/s²
+const b2wall = (q) => q.wall ?? Infinity;
 const RHO = 1.2; // kg/m³, air at about 20 °C
 
 // Bending stiffness E·I (N·mm²) and weight per mm (N/mm) of the U-shaped track profile.
@@ -80,7 +86,7 @@ export function simulate(placed, S, startSpeed = 0) {
   const Fcar = mass * 9.81;
   let sagIdx = 0, sagLossJ = 0, joints = 0, jointLossJ = 0, maxBounce = 0;
   let v2 = (startSpeed * 1000) ** 2, time = 0, minTopMargin = Infinity, maxV = 0, maxTip = 0, maxTipPiece = -1, air = 0;
-  const stats = () => ({ entrySpeeds: entry.map((v) => +(v ?? 0).toFixed(2)), topSpeed: +(maxV / 1000).toFixed(2), maxTipRatio: +maxTip.toFixed(2), maxTipPiece, airTime: +air.toFixed(2), events,
+  const stats = () => ({ entrySpeeds: entry.map((v) => +(v ?? 0).toFixed(2)), topSpeed: +(maxV / 1000).toFixed(2), maxTipRatio: +maxTip.toFixed(2), maxTipShare: +maxShare.toFixed(2), maxTipPiece, airTime: +air.toFixed(2), events,
     joints, jointLossMJ: +(jointLossJ * 1000).toFixed(3), sagLossMJ: +(sagLossJ * 1000).toFixed(4), maxBounceMm: +maxBounce.toFixed(1), spans: sag });
   const ke = (vv2) => 0.5 * mass * (vv2 / 1e6) / k; // J, wheels included
   const fail = (i, why) => ({ ok: false, why, at: pts[i].p, piece: pts[i].piece, frames, time, speed: Math.sqrt(Math.max(v2, 0)) / 1000, minTopMargin, ...stats() });
@@ -89,7 +95,9 @@ export function simulate(placed, S, startSpeed = 0) {
   if (v2 <= 0 && pts.length > 1 && pts[1].p[1] >= pts[0].p[1] - 0.01) {
     return fail(0, 'The car has no speed at the start. Begin with a start hill, or set a launcher speed.');
   }
-  const tipLimit = S.tipRatio ?? 1.75;
+  const tipLimit = S.tipRatio ?? 1.75, halfT = S.carHalfTrack ?? 13, hc = halfT / tipLimit, rWheel = (S.wheelDia ?? 10) / 2;
+  const limitAt = (wall) => (wall <= rWheel ? tipLimit : wall >= hc ? Infinity : halfT / (hc - wall));
+  let maxShare = 0;
   for (let i = 0; i < pts.length - 1; i++) {
     const a = pts[i], b = pts[i + 1];
     if (b.piece !== a.piece && entry[b.piece] === undefined) entry[b.piece] = Math.sqrt(v2) / 1000;
@@ -179,9 +187,10 @@ export function simulate(placed, S, startSpeed = 0) {
     }
     if (an < -0.02 * g && u[1] < 0.3) return fail(i, 'The car falls off here: not enough speed for this loop. Make the start higher or the loop smaller.');
     if (an > 0.2 * g) {
-      const tip = Math.abs(al) / an;
-      if (tip > maxTip) { maxTip = tip; maxTipPiece = a.piece; }
-      if (tip > tipLimit) return fail(i, 'The car tips over the side wall in this curve: too fast for this radius. Add banking, make the radius bigger or lower the start.');
+      const tip = Math.abs(al) / an, lim = limitAt(Math.min(a.wall ?? S.wallHeight, b2wall(b))), share = tip / lim;
+      if (tip > maxTip) maxTip = tip;
+      if (share > maxShare) { maxShare = share; maxTipPiece = a.piece; }
+      if (share > 1) return fail(i, `The car tips over the side wall in this curve: too fast for this radius. Add banking, make the radius bigger, give the curve taller walls (over ${Math.ceil(rWheel)} mm, the wheel radius, so the wheel cannot climb them; ${Math.ceil(hc)} mm, the car's centre of mass, holds it in) or lower the start.`);
     }
     const loss = 2 * (S.rollLoss * Math.max(an, 0) + S.wallLoss * Math.abs(al) + cDrag * v2) * ds;
     const v2n = v2 - k * (2 * g * (b.p[1] - a.p[1]) + loss);
