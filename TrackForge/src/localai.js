@@ -9,6 +9,20 @@ import { DEFAULT_SETTINGS } from './settings.js';
 const HOST = (process.env.OLLAMA_HOST || 'http://127.0.0.1:11434').replace(/\/$/, '').replace(/^(?!https?:\/\/)/, 'http://');
 
 // Is Ollama running, and which models does it have?
+// Start Ollama in the background if it is installed but not running, so the local AI needs no setup.
+let startTried = false;
+export async function ensureOllama() {
+  if ((await ollamaStatus()).running || startTried) return;
+  startTried = true;
+  const { spawn } = await import('node:child_process');
+  const fs = await import('node:fs');
+  const exe = [process.env.LOCALAPPDATA && `${process.env.LOCALAPPDATA}\\Programs\\Ollama\\ollama.exe`, 'ollama'].find((p) => p === 'ollama' || fs.existsSync(p));
+  try {
+    const child = spawn(exe, ['serve'], { detached: true, stdio: 'ignore', windowsHide: true });
+    child.on('error', () => {}); child.unref();
+  } catch { /* not installed: the page explains how to get it */ }
+}
+
 export async function ollamaStatus() {
   try {
     const r = await fetch(`${HOST}/api/tags`, { signal: AbortSignal.timeout(1500) });

@@ -551,10 +551,16 @@ async function aiStatus() {
     liveReload();
     const models = r.ollama?.models || [];
     $('aiModel').innerHTML = models.map((m) => `<option>${esc(m)}</option>`).join('');
+    if (models.includes('qwen2.5:7b')) $('aiModel').value = 'qwen2.5:7b';
+    // Use the user's last choice; otherwise the free local AI when there is no Claude key.
+    const picked = localStorage.getItem(ENGINE_KEY);
+    $('aiEngine').value = picked || (!r.hasKey && models.length ? 'local' : 'claude');
     showEngine();
+    // the server starts Ollama by itself; give it a few seconds to wake up
+    if (!r.ollama?.running && ++ollamaWaits <= 6) setTimeout(aiStatus, 2500);
   } catch { aiUnavailable(); }
 }
-let aiState = null;
+let aiState = null, ollamaWaits = 0;
 // Live reload (only when the local TrackForge server runs, never on the website): the page
 // reloads when a file changes; the track is kept because it is saved in localStorage.
 let liveOn = false;
@@ -572,13 +578,15 @@ function showEngine() {
   if (!local && aiState && !aiState.hasKey) $('aiKeyBox').open = true;
   $('aiModel').hidden = !local || !o?.models?.length;
   $('aiLocalHint').hidden = !local;
-  $('aiLocalHint').textContent = !o?.running
+  $('aiLocalHint').textContent = !o?.running && ollamaWaits <= 6 ? 'Starting the local AI…'
+    : !o?.running
     ? 'Ollama is not running on this computer. To use a free local AI: install Ollama from ollama.com, then run “ollama pull qwen2.5:7b” (a model that can use tools, about 4.7 GB of disk). Local models are usually less clever than Claude, but every design still goes through the same full physics checks.'
     : !o.models.length ? 'Ollama is running but has no model. Run “ollama pull qwen2.5:7b” (about 4.7 GB).'
     : 'Runs on this computer. Slower and usually less clever than Claude; every design still goes through the same full physics checks.';
   $('aiGo').disabled = local && !o?.models?.length;
 }
-$('aiEngine').onchange = showEngine;
+const ENGINE_KEY = 'trackforge.engine';
+$('aiEngine').onchange = () => { localStorage.setItem(ENGINE_KEY, $('aiEngine').value); showEngine(); };
 // The website copy has no server: the AI must run on the user's computer with their own key.
 function aiUnavailable() {
   $('aiGo').disabled = true; $('aiKeyBox').hidden = true; $('aiLog').innerHTML = '';

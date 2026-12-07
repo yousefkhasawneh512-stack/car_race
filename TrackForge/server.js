@@ -93,4 +93,7 @@ http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
     res.end(data);
   });
-}).listen(PORT, '127.0.0.1', () => console.log(`TrackForge running at http://localhost:${PORT}`));
+}).listen(PORT, '127.0.0.1', () => {
+  console.log(`TrackForge running at http://localhost:${PORT}`);
+  import('./src/localai.js').then((m) => m.ensureOllama()).catch(() => {}); // free local AI, no setup
+});
