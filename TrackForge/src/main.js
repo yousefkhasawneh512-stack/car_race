@@ -6,6 +6,8 @@ import { simulate, autoStartHeight, calibrateRoll } from './physics.js';
 import { DEFAULT_SETTINGS, SETTING_GROUPS } from './settings.js';
 import { toPrintSTL, makeZip, download } from './export.js';
 import { boosterKit } from './boosterparts.js';
+import { webgpuStatus, modelDownloadBytes, isCached, loadModel, webDesign } from './webai.js';
+import { analyzeTrack } from './analyze.js';
 import { autoFix, robustness } from './optimize.js';
 import { parseGoal, goalText, speedText, race, checkGoal, makeDragRace, makeOvertakeRace, solveStartForSpeed, stripGoalWords, lanePitch, carBSettings, CAR_KEYS } from './goals.js';
 
@@ -544,7 +546,7 @@ let aiCtrl = null;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 function aiLog(html, cls = '') {
   const li = document.createElement('li'); li.className = cls; li.innerHTML = html;
-  $('aiLog').appendChild(li); $('aiLog').scrollTop = 1e9;
+  $('aiLog').appendChild(li); $('aiLog').scrollTop = 1e9; return li;
 }
 async function aiStatus() {
   try {
@@ -592,25 +594,47 @@ function showEngine() {
 }
 const ENGINE_KEY = 'trackforge.engine';
 $('aiEngine').onchange = () => { localStorage.setItem(ENGINE_KEY, $('aiEngine').value); showEngine(); };
-// The website copy has no server: the AI must run on the user's computer with their own key.
-function aiUnavailable() {
-  $('aiGo').disabled = true; $('aiKeyBox').hidden = true; $('aiLog').innerHTML = '';
-  $('aiEngine').parentElement.hidden = true; $('aiLocalHint').hidden = true;
-  aiLog('The AI designer runs in the TrackForge app on your computer: with Claude (your own API key) or a free local AI (Ollama). ' +
-    'Get it from <a href="https://github.com/yousefkhasawneh512-stack/car_race/tree/main/TrackForge" target="_blank" rel="noopener">GitHub</a> ' +
-    'and double-click “Start TrackForge.cmd”. Everything else works right here, including 🔧 Auto-fix.', 'muted');
+// The website copy has no server: a small free AI runs inside this browser (WebLLM, WebGPU).
+let webMode = false, webBytes = 0;
+const APP_LINK = '<a href="https://github.com/yousefkhasawneh512-stack/car_race/tree/main/TrackForge" target="_blank" rel="noopener">TrackForge app</a>';
+async function aiUnavailable() {
+  webMode = true;
+  $('aiKeyBox').hidden = true; $('aiEngine').parentElement.hidden = true; $('aiLocalHint').hidden = false;
+  const g = await webgpuStatus();
+  if (!g.ok) {
+    $('aiGo').disabled = true;
+    $('aiLocalHint').innerHTML = `${esc(g.why)} Everything else works here, including 🔧 Auto-fix, which repairs a track without any AI. The ${APP_LINK} for your computer has a bigger free AI.`;
+    return;
+  }
+  webBytes = await modelDownloadBytes();
+  $('aiLocalHint').textContent = (await isCached())
+    ? 'Free AI running in this browser (Qwen2.5 1.5B, already downloaded). Every design goes through the full physics test.'
+    : `Free AI running in this browser. The first time, it needs a one-time download of ${(webBytes / 1e9).toFixed(2)} GB (your browser keeps it). Nothing is downloaded until you agree.`;
+}
+async function webRun(prompt, history) {
+  if (!(await isCached()) && !confirm(`The free in-browser AI needs a one-time download of ${(webBytes / 1e9).toFixed(2)} GB (Qwen2.5 1.5B). Your browser keeps it for next time. Download it now?`)) {
+    aiLog('Not downloaded. You can still use 🔧 Auto-fix, or press Send again to download.', 'muted'); return;
+  }
+  const bar = aiLog('Loading the AI…', 'muted');
+  await loadModel((p, text) => { bar.textContent = `Loading the AI: ${Math.round(p * 100)}% — ${text}`; });
+  bar.textContent = 'AI ready.';
+  await webDesign({ mode: $('aiMode').value, prompt, chat: history, current: state.pieces?.length ? state.pieces : null, settings: state.settings, carB: state.carB,
+    analyze: (pieces, S, opts) => inWorker('analyzeTrack', pieces, S, opts), signal: aiCtrl.signal }, onAiEvent);
 }
 async function aiDesign() {
   const prompt = $('aiPrompt').value.trim();
   if (!prompt) { aiLog('Tell the AI what you want first.', 'bad'); return; }
-  $('aiLog').innerHTML = '';
+  const history = chat.slice();
+  chatAdd('user', prompt); $('aiPrompt').value = '';
+  aiReply = '';
   $('aiGo').disabled = true; $('aiStop').disabled = false;
   aiCtrl = new AbortController();
   aiLog('Designing… the AI plans a track, test-runs it and fixes what fails.', 'muted');
   try {
+    if (webMode) { await webRun(prompt, history); throw { name: 'done' }; }
     const res = await fetch('/api/ai/design', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: aiCtrl.signal,
-      body: JSON.stringify({ mode: $('aiMode').value, prompt, settings: state.settings, carB: state.carB, engine: $('aiEngine').value, model: $('aiModel').value }),
+      body: JSON.stringify({ mode: $('aiMode').value, prompt, chat: history, current: state.pieces?.length ? state.pieces : null, settings: state.settings, carB: state.carB, engine: $('aiEngine').value, model: $('aiModel').value }),
     });
     const reader = res.body.getReader(), dec = new TextDecoder();
     let buf = '';
@@ -625,12 +649,14 @@ async function aiDesign() {
       }
     }
   } catch (e) {
-    if (e.name !== 'AbortError') aiLog(esc(e.message), 'bad'); else aiLog('Stopped.', 'muted');
+    if (e.name === 'done') {} else if (e.name !== 'AbortError') aiLog(esc(e.message), 'bad'); else aiLog('Stopped.', 'muted');
   }
+  if (aiReply) chatAdd('assistant', aiReply, false);
   $('aiGo').disabled = false; $('aiStop').disabled = true; aiCtrl = null;
 }
 function onAiEvent(ev) {
   if (ev.type === 'say') aiLog(esc(ev.text), 'say');
+  else if (ev.type === 'answer') { aiLog(esc(ev.text), 'say'); aiReply = ev.text; }
   else if (ev.type === 'test') {
     const t = ev.testRun || {};
     aiLog(`<b>Test run ${ev.n}</b> ${ev.ok ? '✔ passed' : '✖ found problems'}${ev.note ? ` — ${esc(ev.note)}` : ''}` +
@@ -643,6 +669,7 @@ function onAiEvent(ev) {
     aiLog(`<b>Done: ${esc(ev.title)}</b> (after ${ev.tests} test runs)<br>${esc(ev.summary)}` +
       (ev.known_issues ? `<br><span class="bad">Known issue: ${esc(ev.known_issues)}</span>` : ''), ev.report?.ok ? 'ok' : 'bad');
     $('desc').value = `AI design: ${ev.title}`; state.text = $('desc').value; save();
+    aiReply = `Built "${ev.title}" (${ev.report?.ok ? 'passes the test run' : 'still has problems'}): ${ev.summary}`;
   } else if (ev.type === 'error') aiLog(esc(ev.text), 'bad');
 }
 function setLanes(lane1, lane2, goal) {
@@ -659,7 +686,7 @@ aiStatus();
 
 // Slow builders run in a background worker so the tab stays responsive.
 // If workers are unavailable, they run here as before.
-const JOBS = { makeOvertakeRace, makeDragRace, solveStartForSpeed };
+const JOBS = { makeOvertakeRace, makeDragRace, solveStartForSpeed, analyzeTrack };
 let worker = null, jobId = 0;
 const pending = new Map();
 function inWorker(job, ...args) {
@@ -849,3 +876,19 @@ function boosterKitFiles(prefix = '') {
   return [...k.files.map((f) => ({ name: prefix + f.name, data: toPrintSTL(f.tris) })), { name: prefix + 'BOOSTER_README.txt', data: new TextEncoder().encode(k.text) }];
 }
 $('boosterKit').onclick = () => download(makeZip(boosterKitFiles()), 'trackforge_booster_kit.zip');
+
+// One rolling chat with the AI designer: only the last few messages are kept (and sent),
+// so it stays small; "New chat" forgets it.
+const CHAT_KEY = 'trackforge.chat', CHAT_MAX = 12;
+let chat = (() => { try { const c = JSON.parse(localStorage.getItem(CHAT_KEY)); return Array.isArray(c) ? c.slice(-CHAT_MAX) : []; } catch { return []; } })();
+let aiReply = '';
+function chatAdd(role, text, show = true) {
+  chat.push({ role, text: String(text).slice(0, 600) });
+  chat = chat.slice(-CHAT_MAX);
+  try { localStorage.setItem(CHAT_KEY, JSON.stringify(chat)); } catch {}
+  if (show) aiLog(esc(text), role === 'user' ? 'you' : 'say');
+}
+function chatShow() { for (const m of chat) aiLog(esc(m.text), m.role === 'user' ? 'you' : 'say'); }
+$('aiNew').onclick = () => { chat = []; localStorage.removeItem(CHAT_KEY); $('aiLog').innerHTML = ''; aiLog('New chat. Describe a track, or ask about the one on screen.', 'muted'); };
+$('aiPrompt').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !$('aiGo').disabled) { e.preventDefault(); aiDesign(); } });
+chatShow();

@@ -128,6 +128,26 @@ A track can even start with a booster instead of a hill.
   the tyres grip (the physics assumes they don't slip). Print one booster and
   compare its speed with the test run.
 
+## 💬 Chat with the AI designer
+
+The AI designer is a chat. Describe a track, then keep talking: "make the loop
+bigger", "add a jump", "why did it fail?", "how fast is it?". Questions get an
+answer in words, using the real test-run numbers of the track on screen.
+Changes and new tracks are test-run with the full physics before you see them,
+exactly as before. Enter sends, Shift+Enter starts a new line.
+
+There is one chat. Only the last 12 messages are kept (in your browser), so it
+stays small; **New chat** forgets it.
+
+- **In the app on your computer:** the free local AI (Ollama, `qwen2.5:7b`)
+  or, if you add a key, Claude.
+- **On the website:** a small free AI (Qwen2.5 1.5B) runs inside your own
+  browser with [WebLLM](https://github.com/mlc-ai/web-llm). No server, no key.
+  It needs WebGPU (recent Chrome or Edge on a computer) and a one-time
+  download of 0.87 GB that your browser keeps; the page asks before
+  downloading. It is much smaller than the app's AI, so it needs more tries;
+  without WebGPU the page says so, and 🔧 Auto-fix still repairs tracks.
+
 ## AI designer
 
 Pick what you want in the **AI designer** box:
@@ -224,6 +244,8 @@ sizes you measure.
 - `src/goals.js` — goals: speed targets, two-lane races and overtake counting
 - `src/booster.js` — booster physics (motor datasheet values, spinning-wheel push)
 - `src/boosterparts.js` — booster gears, wheels, housing layout and kit README
-- `src/learned.js` — the local AI's saved lessons (`learned_designs.json`, this computer only)
+- `src/learned.js` — the local AI's saved lessons (`learned_designs.json`, this computer only; the best design of each kind, at most 30)
+- `src/aicore.js` — the AI designer's shared rules and checks (desktop and website)
+- `src/webai.js` — the website's in-browser AI (WebLLM)
 - `src/export.js` — STL and zip writers
 - `src/main.js` — 3D view and UI (three.js)

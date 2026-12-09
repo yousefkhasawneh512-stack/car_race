@@ -32,10 +32,11 @@
           <select id="aiModel" hidden title="Ollama model"></select>
         </div>
         <p id="aiLocalHint" class="hint" hidden style="margin:0 0 8px"></p>
-        <textarea id="aiPrompt" rows="4" placeholder="e.g. a fast desk track with two loops and a jump that fits in 1.5 m × 60 cm"></textarea>
+        <textarea id="aiPrompt" rows="4" placeholder="Chat with the AI: “a fast desk track with two loops”, then “make the loop bigger” or “why did it fail?” (Enter sends, Shift+Enter for a new line)"></textarea>
         <div class="row">
-          <button id="aiGo" class="primary">Design with AI</button>
+          <button id="aiGo" class="primary">Send</button>
           <button id="aiStop" class="ghost" disabled>Stop</button>
+          <button id="aiNew" class="ghost" title="Forget this chat and start a new one">New chat</button>
         </div>
         <ol id="aiLog" class="ailog"></ol>
         <details id="aiKeyBox">

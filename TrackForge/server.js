@@ -58,15 +58,16 @@ async function api(req, res, url) {
   }
   if (url === '/api/ai/design' && req.method === 'POST') {
     const body = await readBody(req);
-    const { designTrack, friendlyError } = await import('./src/ai.js');
+    const { designTrack, friendlyError, chatPrompt } = await import('./src/ai.js');
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
     const ctrl = new AbortController();
     res.on('close', () => ctrl.abort());
     const emit = (ev) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(ev)}\n\n`); };
     try {
       const job = { mode: body.mode, prompt: String(body.prompt || '').slice(0, 4000), settings: body.settings, carB: body.carB, signal: ctrl.signal };
-      if (body.engine === 'local') await (await import('./src/localai.js')).designTrackLocal({ ...job, model: body.model }, emit);
-      else await designTrack({ ...job, apiKey: readKey() }, emit);
+      const chat = Array.isArray(body.chat) ? body.chat.slice(-12) : [], current = Array.isArray(body.current) ? body.current : null;
+      if (body.engine === 'local') await (await import('./src/localai.js')).designTrackLocal({ ...job, model: body.model, chat, current }, emit);
+      else await designTrack({ ...job, prompt: chat.length || current ? chatPrompt(job.prompt, chat, current) : job.prompt, apiKey: readKey() }, emit);
     } catch (err) {
       if (!ctrl.signal.aborted) emit({ type: 'error', text: friendlyError(err) });
     }
