@@ -73,6 +73,8 @@ details[open] summary::before { content: '▾ '; }
 .ailog .ok { color: var(--good); }
 .ailog .bad { color: var(--bad); }
 .ailog .say { color: var(--text); }
+.ailog .you { list-style: none; margin-left: -18px; padding: 6px 9px; border-radius: 10px; background: color-mix(in srgb, var(--accent, #ff7a1a) 18%, transparent); color: var(--text); }
+.ailog .say { list-style: none; margin-left: -18px; padding: 6px 9px; border-radius: 10px; background: color-mix(in srgb, var(--text) 7%, transparent); }
 .ailog .muted { color: var(--muted); }
 .ailog ul { margin: 2px 0 0; padding-left: 14px; color: var(--muted); }
 code { font-size: 11px; }

@@ -1,7 +1,7 @@
 // Optional local AI designer through Ollama (https://ollama.com): runs fully on this computer,
 // no API key. Only used if the user has installed Ollama and a model that can call tools.
 // Same tools and the same full physics checks as the Claude designer; usually lower quality.
-import { SYSTEM, pieceSchema, invalidPieces, cleanPieces, shortReport, userMessage } from './ai.js';
+import { SYSTEM, pieceSchema, invalidPieces, cleanPieces, shortReport, userMessage, chatPrompt } from './ai.js';
 import { parseGoal } from './goals.js';
 import { analyzeTrack } from './analyze.js';
 import { DEFAULT_SETTINGS } from './settings.js';
@@ -40,7 +40,7 @@ const tools = [
     parameters: { type: 'object', required: ['title', 'pieces', 'summary'], properties: { title: { type: 'string' }, pieces: pieceSchema, lane2: pieceSchema, summary: { type: 'string' }, known_issues: { type: 'string' }, focus: { type: 'integer' } } } } },
 ];
 
-export async function designTrackLocal({ mode, prompt, settings, carB, model, signal }, emit) {
+export async function designTrackLocal({ mode, prompt, settings, carB, model, chat, current, signal }, emit) {
   const S = { ...DEFAULT_SETTINGS, ...(settings || {}) };
   const st = await ollamaStatus();
   if (!st.running) { emit({ type: 'error', text: 'The local AI needs Ollama running on this computer (ollama.com). It is not running.' }); return; }
@@ -50,9 +50,9 @@ export async function designTrackLocal({ mode, prompt, settings, carB, model, si
   const goal = parseGoal(prompt);
   const messages = [
     { role: 'system', content: SYSTEM },
-    { role: 'user', content: userMessage(mode, S, prompt, goal, carB) + examplesText(examplesFor(prompt, mode)) },
+    { role: 'user', content: userMessage(mode, S, chatPrompt(prompt, chat, current), goal, carB) + factsAbout(prompt, current, S, carB) + examplesText(examplesFor(prompt, mode)) },
   ];
-  let tests = 0, final = null;
+  let tests = 0, final = null, firstProblem = null;
   for (let turn = 0; turn < 24 && !signal?.aborted; turn++) {
     const res = await fetch(`${HOST}/api/chat`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
@@ -69,6 +69,8 @@ export async function designTrackLocal({ mode, prompt, settings, carB, model, si
     const calls = message.tool_calls || [];
     if (!calls.length) {
       if (final) return;
+      // a question answered in words: no track to build or test
+      if (!tests && turn === 0 && isQuestion(prompt) && message.content?.trim()) { emit({ type: 'answer', text: message.content.trim() }); return; }
       messages.push({ role: 'user', content: 'Use the test_track tool to test your design, then submit_design when it passes.' });
       continue;
     }
@@ -85,6 +87,7 @@ export async function designTrackLocal({ mode, prompt, settings, carB, model, si
           tests++;
           const clean = cleanPieces(args.pieces), r = analyzeTrack(clean, S, { goal, lane2, carB });
           emit({ type: 'test', n: tests, note: args.note || '', ok: r.ok, problems: r.problems, testRun: r.testRun, size: r.size, race: r.race, goal: r.goal, pieces: clean, lane2 });
+          if (!r.ok && !firstProblem) firstProblem = r.problems[0];
           out = shortReport(r);
         }
       } else if (name === 'submit_design') {
@@ -95,7 +98,7 @@ export async function designTrackLocal({ mode, prompt, settings, carB, model, si
           else {
             final = { title: args.title, pieces: clean, lane2, goal, summary: args.summary, known_issues: args.known_issues || '', focus: args.focus, report: { ok: r.ok, problems: r.problems, testRun: r.testRun, size: r.size, printing: r.printing, race: r.race, goal: r.goal } };
             emit({ type: 'final', ...final, tests });
-            if (r.ok) { try { const n = remember({ prompt, mode, pieces: clean, lane2, tests, model: use, testRun: r.testRun }); emit({ type: 'say', text: `Saved as a lesson for next time (${n} learned designs).` }); } catch {} }
+            if (r.ok) { try { const m = remember({ prompt, mode, pieces: clean, lane2, tests, model: use, testRun: r.testRun, fixed: firstProblem }); emit({ type: 'say', text: m.kept ? `Saved as a lesson for next time (${m.count} learned designs, the best of each kind).` : 'A better design of this kind is already saved as a lesson.' }); } catch {} }
             out = 'Accepted.';
           }
         }
@@ -105,4 +108,14 @@ export async function designTrackLocal({ mode, prompt, settings, carB, model, si
     if (final) return;
   }
   if (!final && !signal?.aborted) emit({ type: 'error', text: `The local AI stopped after ${tests} test runs without a finished design. Try the 🔧 Auto-fix button on its last version, or the Claude designer.` });
+}
+
+// "why did it fail?", "how fast is it" — a question, not a request to build something
+export const isQuestion = (t) => /\?\s*$/.test(t.trim()) || /^(why|how|what|which|is|are|can|could|does|do|will|would|should|explain|tell me)\b/i.test(t.trim());
+
+// For a question about the track on screen, give the model the real test-run results so it
+// answers from the physics instead of guessing.
+function factsAbout(prompt, current, S, carB) {
+  if (!isQuestion(prompt) || !Array.isArray(current) || !current.length || invalidPieces(current)) return '';
+  try { return '\n\nTest run of the track on screen (use these numbers in your answer):\n' + shortReport(analyzeTrack(cleanPieces(current), S, { carB })).slice(0, 3000); } catch { return ''; }
 }
