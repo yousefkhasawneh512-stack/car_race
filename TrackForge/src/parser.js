@@ -90,6 +90,9 @@ export function parseDescription(text) {
       const up = /\bup\b|\bclimb|\brising/.test(cl);
       const T = turns ? parseFloat(turns) : n > 1 ? n : 1;
       add('spiral', { dir: sideOf(cl, 'left'), turns: T, radius: r ? r.mm : big ? 200 : 150, rise: (h ? h.mm : 90 * T) * (up ? 1 : -1) }, 1);
+    } else if (/\b(boosters?|boost|motori[sz]ed|motors?|powered|launchers? wheels?)\b/.test(cl)) {
+      const d = pick(ms, ['diameter', 'wheel']);
+      add('booster', { ...(d ? { wheelDia: Math.min(60, Math.max(20, d.mm)) } : {}), ...(big ? { wheelDia: 50, wheelWidth: 14 } : small ? { wheelDia: 30, wheelWidth: 8 } : {}) });
     } else if (/\b(stunt ramps?|kickers?|launch ramps?|add-?on ramps?|clip-?on ramps?|jump ramps?|ramp jumps?)\b/.test(cl)) {
       const g = pick(ms, ['gap', 'length']) || firstLen(ms), a = ms.find((x) => x.kind === 'ang');
       add('kicker', { ...(g ? { gap: g.mm } : {}), ...(a ? { angle: a.val } : {}), ...(big ? { angle: 22, length: 200 } : {}) });

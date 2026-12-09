@@ -5,6 +5,7 @@ import { parseDescription, completeTrack } from './parser.js';
 import { simulate, autoStartHeight, calibrateRoll } from './physics.js';
 import { DEFAULT_SETTINGS, SETTING_GROUPS } from './settings.js';
 import { toPrintSTL, makeZip, download } from './export.js';
+import { boosterKit } from './boosterparts.js';
 import { autoFix, robustness } from './optimize.js';
 import { parseGoal, goalText, speedText, race, checkGoal, makeDragRace, makeOvertakeRace, solveStartForSpeed, stripGoalWords, lanePitch, carBSettings, CAR_KEYS } from './goals.js';
 
@@ -396,6 +397,10 @@ function exportZip() {
   for (const { l, lay, res, list } of lanes) exportLane(l ? `lane${l}_` : '', lay, res, list, files, lines);
   lines.push('', 'Joints: each piece starts with a slot (for a real track connector) and ends with a tab that slides under the next piece or under real track.');
   lines.push(`Track sizes used: width ${S.trackWidth} mm, floor ${S.floorThick} mm, walls ${S.wallHeight} mm high. Check them with the fit-test coupon first.`);
+  if ([...state.pieces, ...(state.other || [])].some((p) => p.type === 'booster')) {
+    files.push(...boosterKitFiles('booster_kit/'));
+    lines.push('', 'Booster: its gears, wheels, shopping list and wiring are in the booster_kit folder (read BOOSTER_README.txt).');
+  }
   files.push({ name: 'README.txt', data: new TextEncoder().encode(lines.join('\r\n')) });
   download(makeZip(files), 'trackforge_pieces.zip');
 }
@@ -565,7 +570,7 @@ let aiState = null, ollamaWaits = 0;
 // reloads when a file changes; the track is kept because it is saved in localStorage.
 let liveOn = false;
 function liveReload() {
-  if (liveOn || !window.EventSource) return; liveOn = true;
+  if (liveOn || !window.EventSource || new URLSearchParams(location.search).has('nolive')) return; liveOn = true; // ?nolive: headless screenshots (an open stream never lets the page settle)
   const es = new EventSource('/api/reload');
   let lost = false;
   es.onmessage = (e) => { if (e.data === 'reload') { save(); location.reload(); } };
@@ -836,3 +841,11 @@ else if (qs.has('example')) { $('desc').value = EXAMPLES[+qs.get('example')] || 
 else if (state.pieces.length) rebuild(true); else describe(false);
 renderer.setAnimationLoop((now) => { animateRun(now); controls.update(); renderer.render(scene, camera); });
 window.trackforge = { state, get layout() { return layout; }, get race() { return raceInfo; }, startRun, exportZip };
+
+// Booster kit: gears, wheels and the shopping list for the first booster in the track (or default sizes).
+function boosterKitFiles(prefix = '') {
+  const pc = state.pieces.find((p) => p.type === 'booster') || state.other?.find((p) => p.type === 'booster');
+  const k = boosterKit(pc ? pieceParams(pc) : {}, state.settings);
+  return [...k.files.map((f) => ({ name: prefix + f.name, data: toPrintSTL(f.tris) })), { name: prefix + 'BOOSTER_README.txt', data: new TextEncoder().encode(k.text) }];
+}
+$('boosterKit').onclick = () => download(makeZip(boosterKitFiles()), 'trackforge_booster_kit.zip');
