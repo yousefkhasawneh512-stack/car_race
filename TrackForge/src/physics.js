@@ -21,6 +21,7 @@
 //    the plastic's internal damping takes π·η·½·F·δ of energy per span.
 // Numbers that are estimates are labelled in Settings.
 import { sub, dot, len, mul, add, norm } from './geometry.js';
+import { boost } from './booster.js';
 
 const g = 9810; // mm/s²
 const b2wall = (q) => q.wall ?? Infinity;
@@ -84,7 +85,7 @@ export function simulate(placed, S, startSpeed = 0) {
   const e = Math.min(0.95, Math.max(0, S.restitution ?? 0.3));
   const sag = trackSag(placed, S), eta = S.plaLossFactor ?? 0.02;
   const Fcar = mass * 9.81;
-  let sagIdx = 0, sagLossJ = 0, joints = 0, jointLossJ = 0, maxBounce = 0;
+  let sagIdx = 0, sagLossJ = 0, joints = 0, jointLossJ = 0, maxBounce = 0, maxShare = 0;
   let v2 = (startSpeed * 1000) ** 2, time = 0, minTopMargin = Infinity, maxV = 0, maxTip = 0, maxTipPiece = -1, air = 0;
   const stats = () => ({ entrySpeeds: entry.map((v) => +(v ?? 0).toFixed(2)), topSpeed: +(maxV / 1000).toFixed(2), maxTipRatio: +maxTip.toFixed(2), maxTipShare: +maxShare.toFixed(2), maxTipPiece, airTime: +air.toFixed(2), events,
     joints, jointLossMJ: +(jointLossJ * 1000).toFixed(3), sagLossMJ: +(sagLossJ * 1000).toFixed(4), maxBounceMm: +maxBounce.toFixed(1), spans: sag });
@@ -92,14 +93,23 @@ export function simulate(placed, S, startSpeed = 0) {
   const fail = (i, why) => ({ ok: false, why, at: pts[i].p, piece: pts[i].piece, frames, time, speed: Math.sqrt(Math.max(v2, 0)) / 1000, minTopMargin, ...stats() });
   frames.push({ p: pts[0].p, t: pts[0].t, u: pts[0].u, time, v: Math.sqrt(v2) / 1000 });
   entry[pts[0].piece] = Math.sqrt(v2) / 1000;
+  const boostAt = (q) => { // booster wheels throw the car forward (booster.js)
+    const r = boost(Math.sqrt(Math.max(v2, 0)) / 1000, mass, q.boost);
+    events.push({ type: 'boost', piece: q.piece, note: `booster throws the car from ${(Math.sqrt(Math.max(v2, 0)) / 1000).toFixed(2)} to ${r.vOut.toFixed(2)} m/s` });
+    v2 = (r.vOut * 1000) ** 2;
+  };
+  const firstBoost = pts.findIndex((q) => q.boost);
+  const used = new Set();
+  if (firstBoost >= 0 && v2 <= 0 && pts.slice(0, firstBoost + 1).every((q) => Math.abs(q.p[1] - pts[0].p[1]) < 0.01)) { boostAt(pts[firstBoost]); used.add(firstBoost); } // car set down in a booster at the start
   if (v2 <= 0 && pts.length > 1 && pts[1].p[1] >= pts[0].p[1] - 0.01) {
     return fail(0, 'The car has no speed at the start. Begin with a start hill, or set a launcher speed.');
   }
   const tipLimit = S.tipRatio ?? 1.75, halfT = S.carHalfTrack ?? 13, hc = halfT / tipLimit, rWheel = (S.wheelDia ?? 10) / 2;
   const limitAt = (wall) => (wall <= rWheel ? tipLimit : wall >= hc ? Infinity : halfT / (hc - wall));
-  let maxShare = 0;
+
   for (let i = 0; i < pts.length - 1; i++) {
     const a = pts[i], b = pts[i + 1];
+    if (a.boost && !a.air && !used.has(i)) boostAt(a);
     if (b.piece !== a.piece && entry[b.piece] === undefined) entry[b.piece] = Math.sqrt(v2) / 1000;
     if (b.air) {
       // flight from a kicker to whatever is ahead

@@ -26,6 +26,7 @@ How a track works:
 - The car has no motor. The first piece should be "start" (a hill) unless the user has a launcher. With {"auto": true} the app picks the lowest start height that works plus a safety margin; give a height and auto false only when the user asked for one.
 - End with "finish" (it has a stop wall).
 - "jump" = kicker + gap + landing in one piece. "kicker" = stunt ramp: the car flies off and lands on the NEXT piece, so put a straight (or more) after it.
+- "booster" = two battery-powered spinning wheels that throw the car forward (two toy motors on AA batteries, bought, not printed). Heavier wheels (bigger wheelDia, wheelWidth) push harder; a higher gear ratio means slower wheels. Use one only when the user asks for a booster or motor, or when a track that must climb cannot do it on gravity alone. A track can start with a booster instead of a hill.
 - "loop" side-steps by one track width so the exit passes beside the entry.
 - "spiral" turns are stacked: the height change per turn must leave room for the car (about 40 mm + floor + walls), so keep |rise| / turns ≥ 70.
 - "curve" dir left/right, angle and radius; "bank" tilts it so the car can corner faster without tipping over the 4 mm side wall.

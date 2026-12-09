@@ -5,6 +5,7 @@ import { SYSTEM, pieceSchema, invalidPieces, cleanPieces, shortReport, userMessa
 import { parseGoal } from './goals.js';
 import { analyzeTrack } from './analyze.js';
 import { DEFAULT_SETTINGS } from './settings.js';
+import { remember, examplesFor, examplesText } from './learned.js';
 
 const HOST = (process.env.OLLAMA_HOST || 'http://127.0.0.1:11434').replace(/\/$/, '').replace(/^(?!https?:\/\/)/, 'http://');
 
@@ -49,13 +50,13 @@ export async function designTrackLocal({ mode, prompt, settings, carB, model, si
   const goal = parseGoal(prompt);
   const messages = [
     { role: 'system', content: SYSTEM },
-    { role: 'user', content: userMessage(mode, S, prompt, goal, carB) },
+    { role: 'user', content: userMessage(mode, S, prompt, goal, carB) + examplesText(examplesFor(prompt, mode)) },
   ];
   let tests = 0, final = null;
   for (let turn = 0; turn < 24 && !signal?.aborted; turn++) {
     const res = await fetch(`${HOST}/api/chat`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
-      body: JSON.stringify({ model: use, messages, tools, stream: false, options: { temperature: 0.4 } }),
+      body: JSON.stringify({ model: use, messages, tools, stream: false, options: { temperature: 0.4, num_ctx: 16384 } }),
     });
     if (!res.ok) {
       const t = await res.text();
@@ -94,6 +95,7 @@ export async function designTrackLocal({ mode, prompt, settings, carB, model, si
           else {
             final = { title: args.title, pieces: clean, lane2, goal, summary: args.summary, known_issues: args.known_issues || '', focus: args.focus, report: { ok: r.ok, problems: r.problems, testRun: r.testRun, size: r.size, printing: r.printing, race: r.race, goal: r.goal } };
             emit({ type: 'final', ...final, tests });
+            if (r.ok) { try { const n = remember({ prompt, mode, pieces: clean, lane2, tests, model: use, testRun: r.testRun }); emit({ type: 'say', text: `Saved as a lesson for next time (${n} learned designs).` }); } catch {} }
             out = 'Accepted.';
           }
         }

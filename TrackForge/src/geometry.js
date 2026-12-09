@@ -1,6 +1,7 @@
 // Track geometry: every piece is a centre-line path with a U-shaped cross
 // section swept along it, plus straight joint zones at each end.
 // Units: millimetres. Local piece frame: x = forward, y = up, z = right.
+import { boosterLayout, ring, FA130 } from './boosterparts.js';
 
 // ---------- tiny vector helpers ----------
 export const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -115,6 +116,39 @@ export const PIECES = {
     label: 'Straight', icon: '━', params: [num('length', 'Length', 'mm', 300, 20, 3000, 10)],
     core(P) {
       return { segs: [{ pts: (S) => samplePath((f) => [P.length * f, 0, 0], 1, S), startJoint: true, endJoint: true }], endP: [P.length, 0, 0], endYaw: 0 };
+    },
+  },
+  booster: {
+    // Two motor-driven wheels pinch the car from the sides (physics in booster.js).
+    // The motors, AA batteries and tyres are bought; the housing and gears are printed.
+    label: 'Booster', icon: '⚡', params: [num('wheelDia', 'Booster wheel diameter', 'mm', 40, 20, 60, 1),
+      num('wheelWidth', 'Booster wheel thickness', 'mm', 12, 4, 20, 1), num('gear', 'Gear ratio (motor turns per wheel turn)', '', 3, 1, 10, 0.5)],
+    core(P) {
+      const L = 120, g0 = L / 2 - P.wheelDia / 2, g1 = L / 2 + P.wheelDia / 2;
+      const run = (a, b) => (S) => samplePath((f) => [a + (b - a) * f, 0, 0], 1, S);
+      return {
+        // side walls are left open where the wheels reach in to grip the car
+        segs: [{ pts: run(0, g0), startJoint: true }, { pts: run(g0, g1), wall: 0 }, { pts: run(g1, L), endJoint: true }],
+        endP: [L, 0, 0], endYaw: 0,
+        decor(mb, S) { // housing under and beside the track: base, motor pockets, wheel axle posts
+          const B = boosterLayout(P, S), F = levelFrame([0, 0, 0], 0), m = L / 2, W = S.trackWidth / 2;
+          const px = FA130.flats / 2 + 0.15, pz = FA130.dia / 2 + 0.15, t = 2;   // motor pocket (0.3 mm clearance)
+          const hx = Math.max(B.R + 3, px + t);
+          for (const s of [1, -1]) {
+            const Z = (a, b) => (s > 0 ? [a, b] : [-b, -a]);
+            mb.box(F, m - hx, m + hx, B.baseBot, B.motorBot, ...Z(0, B.zM + pz + t));                 // base plate
+            mb.box(F, m - hx, m + hx, B.motorBot, -S.floorThick, ...Z(W - 6, W));                    // rail under the track edge
+            mb.box(F, m - px - t, m + px + t, B.motorBot, B.motorBot + 12, ...Z(B.zM - pz - t, B.zM - pz)); // motor pocket walls
+            mb.box(F, m - px - t, m + px + t, B.motorBot, B.motorBot + 12, ...Z(B.zM + pz, B.zM + pz + t));
+            mb.box(F, m - px - t, m - px, B.motorBot, B.motorBot + 12, ...Z(B.zM - pz, B.zM + pz));
+            mb.box(F, m + px, m + px + t, B.motorBot, B.motorBot + 12, ...Z(B.zM - pz, B.zM + pz));
+            const prev = mb.xf, cz = s * B.zW;                                                      // axle post, 3 mm axle pressed in
+            mb.xf = (v) => { const w = [v[0] + m, v[1], v[2] + cz]; return prev ? prev(w) : w; };
+            ring(mb, () => 4, 1.45, B.motorBot, B.disc0 - 0.5, 48);
+            mb.xf = prev;
+          }
+        },
+      };
     },
   },
   curve: {
@@ -346,7 +380,7 @@ export function buildPiece(piece, S, mesh = true) {
     drive.push({ ...ID, p: [0, 0, 0] });
   }
   segs.forEach((sg) => {
-    sweep(mb, sg.pts, S, true, true);
+    sweep(mb, sg.pts, sg.wall != null ? { ...S, wallHeight: sg.wall } : S, true, true); // a segment can set its own wall height (booster gap)
     sg.pts.forEach((q, i) => drive.push(i === 0 && sg.air ? { ...q, air: true } : q));
   });
   const lastSeg = segs[segs.length - 1], lq = lastSeg.pts[lastSeg.pts.length - 1];
@@ -392,6 +426,10 @@ export function layoutTrack(pieces, S, { mesh = true } = {}) {
     const W = F;
     const wall = Math.max(S.wallHeight, b.params.wall || 0);
     const drive = b.drive.map((q) => ({ ...mapQ(q, (v) => fW(W, v), (d) => dW(W, d)), piece: index, wall }));
+    if (pc.type === 'booster') {
+      drive[drive.length >> 1].boost = { wheelDia: b.params.wheelDia, wheelWidth: b.params.wheelWidth, gear: b.params.gear };
+      const below = boosterLayout(b.params, S).below; drive.forEach((q) => (q.below = below)); // housing reaches under the floor
+    }
     if (index > 0 && airBefore) drive[0].air = true; // the car arrives through the air
     airBefore = b.airAfter;
     const out = { ...b, index, frame: W, drive, type: pc.type };
@@ -400,7 +438,7 @@ export function layoutTrack(pieces, S, { mesh = true } = {}) {
   });
   // lift everything so the lowest track bottom sits on the table
   let minY = Infinity;
-  for (const pl of placed) for (const q of pl.drive) minY = Math.min(minY, q.p[1] - S.floorThick);
+  for (const pl of placed) for (const q of pl.drive) minY = Math.min(minY, q.p[1] - S.floorThick - (q.below || 0));
   const lift = -minY;
   for (const pl of placed) {
     pl.frame = { ...pl.frame, o: add(pl.frame.o, [0, lift, 0]) };
@@ -429,7 +467,7 @@ function findStands(placed, S) {
       // long straight sections have few points, so stands are placed along the segment
       while (nextS <= q.s0) {
         const s0 = Math.max(nextS, a.s0), f = (s0 - a.s0) / seg;
-        const p = add(a.p, mul(sub(q.p, a.p), f)), bottom = p[1] - S.floorThick;
+        const p = add(a.p, mul(sub(q.p, a.p), f)), bottom = p[1] - S.floorThick - (q.below || 0); // a booster's housing stands on its own base
         const ok = q.u[1] >= 0.6 && bottom >= 12 &&
           !all.some((o) => Math.abs(o.s0 - s0) > 250 && o.p[1] < p[1] - 8 && Math.hypot(o.p[0] - p[0], o.p[2] - p[2]) < S.trackWidth + 12);
         if (ok) {

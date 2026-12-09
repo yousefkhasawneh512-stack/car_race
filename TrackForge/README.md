@@ -106,6 +106,28 @@ centres of the left and right wheels ÷ 2) with a ruler, and do the **tilt test*
 Settings: tilt a board with the car standing sideways on it until it tips. The app
 works out your car's centre-of-mass height from the two numbers.
 
+## ⚡ Booster (battery-powered)
+
+A **Booster** piece throws the car forward with two spinning wheels, like the
+motorised boosters on toy race sets. Add it from **Add piece**, or write
+"booster" in the description ("start hill, a big booster, climb 200 mm up").
+A track can even start with a booster instead of a hill.
+
+- **Physics:** each wheel is turned by an FA-130 type 3 V toy motor through
+  gears (values from the Mabuchi FA-130RA-18100 datasheet: 12,300 rpm with no
+  load, 3.53 mN·m stalled). Most of the push comes from the weight of the
+  spinning wheels, so bigger, thicker wheels push harder; a higher gear ratio
+  means slower wheels. The test run says how fast the booster throws the car.
+- **Printing:** the Booster track piece has its own housing with the motor
+  pockets and axle posts. It sits about 13 mm deeper than plain track, so the
+  rest of the track is lifted onto stands to match. **Download booster kit**
+  gives the gears and wheels to print plus the shopping list and wiring
+  (motors, 2 × AA battery holder with switch, O-ring tyres, 3 mm axles). The
+  main download includes the kit too when your track has a booster.
+- **Not tested on a real print yet:** the gear fit (1 mm teeth), and how hard
+  the tyres grip (the physics assumes they don't slip). Print one booster and
+  compare its speed with the test run.
+
 ## AI designer
 
 Pick what you want in the **AI designer** box:
@@ -133,6 +155,10 @@ Choose which AI designs it:
   `ollama pull qwen2.5:7b` (about 4.7 GB of disk). Local models are usually less
   clever than Claude, but their designs go through exactly the same physics
   checks. If one gets stuck, run 🔧 Auto-fix on its last version.
+  The local AI learns as it goes: every design of its own that passes the full
+  physics test is saved in `learned_designs.json` (this computer only), and the
+  most similar ones are shown to it as worked examples next time. This teaches by
+  example; it does not retrain the model itself.
 
 For Claude, the key is saved only on this computer in
 `anthropic_key.txt` and is never sent to the browser. Each design uses some API
@@ -196,5 +222,8 @@ sizes you measure.
 - `src/localai.js` — local designer through Ollama (also in `server.js`)
 - `src/optimize.js` — Auto-fix and the robustness check (in the browser)
 - `src/goals.js` — goals: speed targets, two-lane races and overtake counting
+- `src/booster.js` — booster physics (motor datasheet values, spinning-wheel push)
+- `src/boosterparts.js` — booster gears, wheels, housing layout and kit README
+- `src/learned.js` — the local AI's saved lessons (`learned_designs.json`, this computer only)
 - `src/export.js` — STL and zip writers
 - `src/main.js` — 3D view and UI (three.js)
